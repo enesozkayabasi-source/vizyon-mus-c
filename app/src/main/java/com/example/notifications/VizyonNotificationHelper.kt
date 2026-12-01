@@ -28,11 +28,14 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.model.NotificationType
 import com.example.model.UserNotification
+import com.example.model.sanitizeFirestoreId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -90,17 +93,26 @@ object VizyonNotificationHelper {
   private const val HISTORY_PREFS_NAME = "vizyon_notif_msg_history"
   const val MIN_SOUND_COOLDOWN_MS = 1150L
 
+  const val ACTION_MARK_READ = "com.vizyon.music.NOTIF_MARK_READ"
+  const val ACTION_INLINE_REPLY = "com.vizyon.music.NOTIF_INLINE_REPLY"
+  const val KEY_INLINE_REPLY_TEXT = "vizyon_inline_reply_text"
+
   const val EXTRA_NOTIF_ID = "extra_notif_id"
   const val EXTRA_NOTIF_TARGET_TYPE = "extra_notif_target_type"
   const val EXTRA_NOTIF_TARGET_ID = "extra_notif_target_id"
   const val EXTRA_NOTIF_TRACK_ID = "extra_notif_track_id"
   const val EXTRA_NOTIF_SENDER_ID = "extra_notif_sender_id"
   const val EXTRA_NOTIF_TYPE = "extra_notif_type"
+  const val EXTRA_NOTIF_THREAD_ID = "extra_notif_thread_id"
+  const val EXTRA_NOTIF_CHANNEL_ID = "extra_notif_channel_id"
+  const val EXTRA_NOTIF_SENDER_NAME = "extra_notif_sender_name"
+  const val EXTRA_NOTIF_RECIPIENT_ID = "extra_notif_recipient_id"
 
-  private data class MessagingHistoryEntry(
+  internal data class MessagingHistoryEntry(
     val senderName: String,
     val body: String,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val isMe: Boolean = false
   )
 
   private val postMutex = Mutex()
@@ -274,6 +286,7 @@ object VizyonNotificationHelper {
           NotificationType.COMMENT -> "Paylaşımına yorum yaptı"
           NotificationType.REPOST -> "Paylaşımını yeniden paylaştı"
           NotificationType.STORY -> "Yeni bir müzik hikayesi paylaştı"
+          NotificationType.STORY_LIKE -> "Müzik hikayeni beğendi ❤️"
           NotificationType.MESSAGE_REQUEST -> "Sana bir mesaj isteği gönderdi"
           NotificationType.VOICE_MESSAGE -> "Sana bir sesli mesaj gönderdi"
           NotificationType.MESSAGE ->
@@ -301,7 +314,7 @@ object VizyonNotificationHelper {
   fun channelForType(type: NotificationType): String =
     when (type) {
       NotificationType.FOLLOW, NotificationType.FOLLOW_REQUEST -> CHANNEL_FOLLOWS
-      NotificationType.STORY -> CHANNEL_STORIES
+      NotificationType.STORY, NotificationType.STORY_LIKE -> CHANNEL_STORIES
       NotificationType.MESSAGE,
       NotificationType.VOICE_MESSAGE,
       NotificationType.MESSAGE_REQUEST -> CHANNEL_MESSAGES
@@ -310,6 +323,10 @@ object VizyonNotificationHelper {
 
   fun threadNotificationId(channelId: String, senderKey: String): Int =
     notificationSystemId("thread_${channelId}_${senderKey}")
+
+  internal fun buildVizyonNotificationSubText(badgeLabel: String, clockLabel: String): String =
+    if (clockLabel.isNotBlank()) "Vizyon Stüdyo • $badgeLabel • $clockLabel"
+    else "Vizyon Stüdyo • $badgeLabel"
 
   fun cancelSystemNotification(context: Context, notificationId: String, notification: UserNotification? = null) {
     val appCtx = context.applicationContext
@@ -440,25 +457,103 @@ object VizyonNotificationHelper {
     }
   }
 
+  fun appendSelfReplyToNotification(
+    context: Context,
+    channelId: String,
+    threadNotifId: Int,
+    notificationId: String,
+    senderId: String,
+    senderName: String,
+    recipientId: String,
+    targetType: String,
+    notifTypeRaw: String,
+    replyBody: String,
+    delivered: Boolean = true
+  ) {
+    val appCtx = context.applicationContext
+    if (!hasNotificationPermission(appCtx)) return
+    ensureChannel(appCtx, channelId)
+    val displayNameOnly = cleanDisplayNameOnly(senderName)
+    val senderKey = senderId.ifBlank { displayNameOnly }
+    val threadKey = "${channelId}_${senderKey}"
+    val nowMs = System.currentTimeMillis()
+    val formattedReply = if (delivered) "✓✓ $replyBody" else replyBody
+
+    val entries =
+      synchronized(historyLock) {
+        val list = senderMessageHistory.getOrPut(threadKey) { mutableListOf() }
+        if (list.isEmpty()) {
+          restorePersistedThreadHistory(appCtx, threadKey).forEach { saved ->
+            if (list.none { it.timestampMs == saved.timestampMs && it.body == saved.body }) {
+              list.add(saved)
+            }
+          }
+          restoreMessagingHistoryFromActiveNotification(appCtx, threadNotifId, displayNameOnly).forEach { restored ->
+            if (list.none { it.timestampMs == restored.timestampMs && it.body == restored.body }) {
+              list.add(restored)
+            }
+          }
+        }
+        list.add(
+          MessagingHistoryEntry(
+            senderName = "Sen",
+            body = formattedReply,
+            timestampMs = nowMs,
+            isMe = true
+          )
+        )
+        while (list.size > MAX_MESSAGING_STYLE_HISTORY) {
+          list.removeAt(0)
+        }
+        savePersistedThreadHistory(appCtx, threadKey, list)
+        list.toList()
+      }
+
+    val type = NotificationType.fromRaw(notifTypeRaw)
+    val avatarBitmap =
+      loadCircularSenderBitmap(
+        avatarUrlOrData = "",
+        displayName = displayNameOnly,
+        sizePx = 64,
+        allowNetworkFetch = false
+      )
+    val clockLabel = runCatching { clockFormatter.get()?.format(Date(nowMs)).orEmpty() }.getOrDefault("")
+    val builder =
+      buildNotificationBase(
+        appCtx = appCtx,
+        channelId = channelId,
+        threadNotifId = threadNotifId,
+        notificationId = notificationId,
+        senderId = senderId,
+        senderKey = senderKey,
+        displayNameOnly = displayNameOnly,
+        recipientId = recipientId,
+        targetType = targetType.ifBlank { "CHAT" },
+        targetId = senderId,
+        trackId = "",
+        type = type,
+        cleanBody = formattedReply,
+        clockLabel = clockLabel,
+        timestampMs = nowMs,
+        avatarBitmap = avatarBitmap,
+        entries = entries,
+        silentUpdate = true
+      )
+    runCatching {
+      NotificationManagerCompat.from(appCtx).notify(threadNotifId, builder.build())
+    }
+  }
+
   private fun postSocialNotificationInternal(
     appCtx: Context,
     notification: UserNotification,
     allowNetworkAvatarFetch: Boolean = true
   ): Boolean {
     val type = NotificationType.fromRaw(notification.type)
-    val channelId =
-      when (type) {
-        NotificationType.FOLLOW, NotificationType.FOLLOW_REQUEST -> CHANNEL_FOLLOWS
-        NotificationType.STORY -> CHANNEL_STORIES
-        NotificationType.MESSAGE,
-        NotificationType.VOICE_MESSAGE,
-        NotificationType.MESSAGE_REQUEST -> CHANNEL_MESSAGES
-        NotificationType.LIKE, NotificationType.COMMENT, NotificationType.REPOST -> CHANNEL_REACTIONS
-      }
+    val channelId = channelForType(type)
 
     val displayNameOnly = cleanDisplayNameOnly(notification.senderName)
     val cleanBody = sanitizeNotificationMessage(notification)
-    val badgeLabel = type.label
     val timestampMs = notification.createdAt?.toDate()?.time ?: System.currentTimeMillis()
     val clockLabel =
       runCatching { clockFormatter.get()?.format(Date(timestampMs)).orEmpty() }.getOrDefault("")
@@ -469,7 +564,7 @@ object VizyonNotificationHelper {
           NotificationType.FOLLOW -> "PROFILE"
           NotificationType.FOLLOW_REQUEST, NotificationType.MESSAGE_REQUEST -> "REQUESTS"
           NotificationType.COMMENT, NotificationType.REPOST, NotificationType.LIKE -> "POST"
-          NotificationType.STORY -> "STORY"
+          NotificationType.STORY, NotificationType.STORY_LIKE -> "STORY"
           NotificationType.MESSAGE, NotificationType.VOICE_MESSAGE -> "CHAT"
         }
       }
@@ -478,17 +573,155 @@ object VizyonNotificationHelper {
     val threadKey = "${channelId}_${senderKey}"
     val threadNotifId = notificationSystemId("thread_$threadKey")
 
+    // Keep avatar lightweight (64px) and NEVER use setGroup / setGroupSummary,
+    // which triggers Android SystemUI auto-bundle silencing after the 3rd notification.
+    val avatarBitmap =
+      loadCircularSenderBitmap(
+        avatarUrlOrData = notification.senderAvatarUrl,
+        displayName = displayNameOnly,
+        sizePx = 64,
+        allowNetworkFetch = allowNetworkAvatarFetch
+      )
+
+    val msgText =
+      if (notification.trackTitle.isNotBlank()) "$cleanBody (♪ ${notification.trackTitle})"
+      else cleanBody
+
+    val accumulatedEntries =
+      synchronized(historyLock) {
+        val list = senderMessageHistory.getOrPut(threadKey) { mutableListOf() }
+        val normalizedIncoming = normalizeDedupBody(msgText)
+        if (list.isEmpty()) {
+          val activeInShade = isThreadNotificationCurrentlyActive(appCtx, threadNotifId)
+          if (activeInShade) {
+            restorePersistedThreadHistory(appCtx, threadKey).forEach { saved ->
+              val alreadyPresent =
+                list.any {
+                  it.isMe == saved.isMe &&
+                    normalizeDedupBody(it.body) == normalizeDedupBody(saved.body) &&
+                    kotlin.math.abs(it.timestampMs - saved.timestampMs) <= 120_000L
+                }
+              if (!alreadyPresent) list.add(saved)
+            }
+          } else {
+            // Clear stale persisted history if the user already dismissed this notification from the shade
+            appCtx.getSharedPreferences(HISTORY_PREFS_NAME, Context.MODE_PRIVATE)
+              .edit()
+              .remove(threadKey)
+              .apply()
+          }
+          restoreMessagingHistoryFromActiveNotification(appCtx, threadNotifId, displayNameOnly)
+            .forEach { restored ->
+              val alreadyPresent =
+                list.any {
+                  it.isMe == restored.isMe &&
+                    normalizeDedupBody(it.body) == normalizeDedupBody(restored.body) &&
+                    kotlin.math.abs(it.timestampMs - restored.timestampMs) <= 120_000L
+                }
+              if (!alreadyPresent) list.add(restored)
+            }
+        }
+        val duplicateIncoming =
+          list.any {
+            !it.isMe &&
+              normalizeDedupBody(it.body) == normalizedIncoming &&
+              kotlin.math.abs(it.timestampMs - timestampMs) <= 120_000L
+          }
+        if (!duplicateIncoming) {
+          list.add(
+            MessagingHistoryEntry(
+              senderName = displayNameOnly,
+              body = msgText,
+              timestampMs = timestampMs,
+              isMe = false
+            )
+          )
+        }
+        while (list.size > MAX_MESSAGING_STYLE_HISTORY) {
+          list.removeAt(0)
+        }
+        savePersistedThreadHistory(appCtx, threadKey, list)
+        list.toList()
+      }
+
+    val builder =
+      buildNotificationBase(
+        appCtx = appCtx,
+        channelId = channelId,
+        threadNotifId = threadNotifId,
+        notificationId = notification.id,
+        senderId = notification.senderId,
+        senderKey = senderKey,
+        displayNameOnly = displayNameOnly,
+        recipientId = notification.recipientId,
+        targetType = resolvedTargetType,
+        targetId = notification.targetId,
+        trackId = notification.trackId,
+        type = type,
+        cleanBody = cleanBody,
+        clockLabel = clockLabel,
+        timestampMs = timestampMs,
+        avatarBitmap = avatarBitmap,
+        entries = accumulatedEntries,
+        silentUpdate = false
+      )
+
+    return runCatching {
+      val manager = NotificationManagerCompat.from(appCtx)
+      // Prune any duplicate untracked or system-level notifications for this sender or message
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val sysMgr = appCtx.getSystemService(NotificationManager::class.java)
+        sysMgr?.activeNotifications?.forEach { active ->
+          if (active.id != threadNotifId) {
+            val extras = active.notification?.extras
+            val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            if (title.equals(displayNameOnly, ignoreCase = true) ||
+              (text.isNotBlank() && cleanBody.isNotBlank() && (text.contains(cleanBody) || cleanBody.contains(text)))
+            ) {
+              runCatching { sysMgr.cancel(active.tag, active.id) }
+            }
+          }
+        }
+      }
+      manager.notify(threadNotifId, builder.build())
+      true
+    }.onFailure { err ->
+      android.util.Log.e("VizyonNotificationHelper", "Failed to post system notification id=$threadNotifId", err)
+    }.getOrDefault(false)
+  }
+
+  private fun buildNotificationBase(
+    appCtx: Context,
+    channelId: String,
+    threadNotifId: Int,
+    notificationId: String,
+    senderId: String,
+    senderKey: String,
+    displayNameOnly: String,
+    recipientId: String,
+    targetType: String,
+    targetId: String,
+    trackId: String,
+    type: NotificationType,
+    cleanBody: String,
+    clockLabel: String,
+    timestampMs: Long,
+    avatarBitmap: Bitmap,
+    entries: List<MessagingHistoryEntry>,
+    silentUpdate: Boolean
+  ): NotificationCompat.Builder {
     val intent =
       Intent(appCtx, MainActivity::class.java).apply {
         flags =
           Intent.FLAG_ACTIVITY_NEW_TASK or
             Intent.FLAG_ACTIVITY_SINGLE_TOP or
             Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra(EXTRA_NOTIF_ID, notification.id)
-        putExtra(EXTRA_NOTIF_TARGET_TYPE, resolvedTargetType)
-        putExtra(EXTRA_NOTIF_TARGET_ID, notification.targetId)
-        putExtra(EXTRA_NOTIF_TRACK_ID, notification.trackId)
-        putExtra(EXTRA_NOTIF_SENDER_ID, notification.senderId)
+        putExtra(EXTRA_NOTIF_ID, notificationId)
+        putExtra(EXTRA_NOTIF_TARGET_TYPE, targetType)
+        putExtra(EXTRA_NOTIF_TARGET_ID, targetId)
+        putExtra(EXTRA_NOTIF_TRACK_ID, trackId)
+        putExtra(EXTRA_NOTIF_SENDER_ID, senderId)
         putExtra(EXTRA_NOTIF_TYPE, type.name)
       }
 
@@ -500,83 +733,89 @@ object VizyonNotificationHelper {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
       )
 
-    // Keep avatar lightweight (64px) and NEVER use setGroup / setGroupSummary,
-    // which triggers Android SystemUI auto-bundle silencing after the 3rd notification.
-    val avatarBitmap =
-      loadCircularSenderBitmap(
-        avatarUrlOrData = notification.senderAvatarUrl,
-        displayName = displayNameOnly,
-        sizePx = 64,
-        allowNetworkFetch = allowNetworkAvatarFetch
-      )
+    val mePerson = Person.Builder().setKey("vizyon_self_me").setName("Sen").build()
+    val avatarIcon = IconCompat.createWithBitmap(avatarBitmap)
+    val senderPerson =
+      Person.Builder()
+        .setKey(senderKey)
+        .setName(displayNameOnly)
+        .setIcon(avatarIcon)
+        .setImportant(true)
+        .build()
+
     val isMessagingCategory =
       type == NotificationType.MESSAGE ||
         type == NotificationType.VOICE_MESSAGE ||
         type == NotificationType.MESSAGE_REQUEST
 
-    val msgText =
-      if (notification.trackTitle.isNotBlank()) "$cleanBody (♪ ${notification.trackTitle})"
-      else cleanBody
-
-    val accumulatedEntries =
-      synchronized(historyLock) {
-        val list = senderMessageHistory.getOrPut(threadKey) { mutableListOf() }
-        if (list.isEmpty()) {
-          restorePersistedThreadHistory(appCtx, threadKey).forEach { saved ->
-            val alreadyPresent =
-              list.any { it.timestampMs == saved.timestampMs && it.body == saved.body }
-            if (!alreadyPresent) list.add(saved)
-          }
-          restoreMessagingHistoryFromActiveNotification(appCtx, threadNotifId, displayNameOnly)
-            .forEach { restored ->
-              val alreadyPresent =
-                list.any { it.timestampMs == restored.timestampMs && it.body == restored.body }
-              if (!alreadyPresent) list.add(restored)
-            }
-        }
-        val duplicateIncoming =
-          list.any { it.timestampMs == timestampMs && it.body == msgText }
-        if (!duplicateIncoming) {
-          list.add(
-            MessagingHistoryEntry(
-              senderName = displayNameOnly,
-              body = msgText,
-              timestampMs = timestampMs
-            )
-          )
-        }
-        while (list.size > MAX_MESSAGING_STYLE_HISTORY) {
-          list.removeAt(0)
-        }
-        savePersistedThreadHistory(appCtx, threadKey, list)
-        list.toList()
-      }
-
-    val mePerson = Person.Builder().setKey("vizyon_self_me").setName("Sen").build()
-    val senderPerson =
-      Person.Builder()
-        .setKey(senderKey)
-        .setName(displayNameOnly)
-        .setIcon(IconCompat.createWithBitmap(avatarBitmap))
-        .build()
-
     val messagingStyle =
       NotificationCompat.MessagingStyle(mePerson)
         .setGroupConversation(false)
-    accumulatedEntries.forEach { entry ->
+    entries.forEach { entry ->
       val person =
-        if (entry.senderName == displayNameOnly) senderPerson
-        else Person.Builder().setKey(senderKey).setName(entry.senderName).build()
+        when {
+          entry.isMe -> mePerson
+          entry.senderName == displayNameOnly -> senderPerson
+          else -> Person.Builder().setKey(senderKey).setName(entry.senderName).build()
+        }
       messagingStyle.addMessage(entry.body, entry.timestampMs, person)
     }
+
+    val replyPeerId =
+      senderId.ifBlank {
+        if (targetType.equals("CHAT", ignoreCase = true)) targetId else senderKey
+      }
+
+    val conversationShortcutId =
+      if ((isMessagingCategory || targetType.equals("CHAT", ignoreCase = true)) && senderKey.isNotBlank()) {
+        val safeShortcutKey = sanitizeFirestoreId(senderKey).ifBlank { "peer_${notificationSystemId(senderKey)}" }
+        val shortcutId = "vizyon_chat_$safeShortcutKey"
+        runCatching {
+          val shortcutIntent =
+            Intent(appCtx, MainActivity::class.java).apply {
+              action = Intent.ACTION_VIEW
+              flags =
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                  Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                  Intent.FLAG_ACTIVITY_CLEAR_TOP
+              putExtra(EXTRA_NOTIF_ID, notificationId)
+              putExtra(EXTRA_NOTIF_TARGET_TYPE, targetType.ifBlank { "CHAT" })
+              putExtra(EXTRA_NOTIF_TARGET_ID, replyPeerId.ifBlank { targetId })
+              putExtra(EXTRA_NOTIF_SENDER_ID, replyPeerId)
+              putExtra(EXTRA_NOTIF_TYPE, type.name)
+            }
+          val shortcut =
+            ShortcutInfoCompat.Builder(appCtx, shortcutId)
+              .setShortLabel(displayNameOnly)
+              .setLongLived(true)
+              .setPerson(senderPerson)
+              .setIcon(avatarIcon)
+              .setIntent(shortcutIntent)
+              .build()
+          ShortcutManagerCompat.pushDynamicShortcut(appCtx, shortcut)
+        }
+        shortcutId
+      } else {
+        null
+      }
+
+    val accentColor =
+      runCatching { ContextCompat.getColor(appCtx, R.color.vizyon_notif_accent) }
+        .getOrDefault(Color.parseColor("#2979FF"))
+
+    val subTextBadge =
+      if (isMessagingCategory && entries.size > 1) "${entries.size} mesaj"
+      else type.label
 
     val builder =
       NotificationCompat.Builder(appCtx, channelId)
         .setSmallIcon(R.drawable.ic_notif_vizyon)
+        .setColor(accentColor)
         .setLargeIcon(avatarBitmap)
         .setContentTitle(displayNameOnly)
         .setContentText(cleanBody)
-        .setSubText(if (clockLabel.isNotBlank()) "$badgeLabel • $clockLabel" else badgeLabel)
+        .setSubText(buildVizyonNotificationSubText(subTextBadge, clockLabel))
+        .setNumber(entries.size.coerceAtLeast(1))
         .setSound(customSoundUri(appCtx))
         .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -585,21 +824,99 @@ object VizyonNotificationHelper {
           else NotificationCompat.CATEGORY_SOCIAL
         )
         .setPriority(NotificationCompat.PRIORITY_HIGH)
-        .setOnlyAlertOnce(false)
+        .setOnlyAlertOnce(silentUpdate)
+        .setSilent(silentUpdate)
         .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
+        .addPerson(senderPerson)
         .setStyle(messagingStyle)
         .setWhen(timestampMs)
         .setShowWhen(true)
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)
 
-    return runCatching {
-      val manager = NotificationManagerCompat.from(appCtx)
-      manager.notify(threadNotifId, builder.build())
-      true
-    }.onFailure { err ->
-      android.util.Log.e("VizyonNotificationHelper", "Failed to post system notification id=$threadNotifId", err)
-    }.getOrDefault(false)
+    if (!conversationShortcutId.isNullOrBlank()) {
+      builder.setShortcutId(conversationShortcutId)
+    }
+
+    if (isMessagingCategory || targetType.equals("CHAT", ignoreCase = true) || replyPeerId.isNotBlank()) {
+      val remoteInput =
+        androidx.core.app.RemoteInput.Builder(KEY_INLINE_REPLY_TEXT)
+          .setLabel("Mesaj yaz…")
+          .build()
+      val replyIntent =
+        Intent(appCtx, VizyonNotificationActionReceiver::class.java).apply {
+          action = ACTION_INLINE_REPLY
+          data = Uri.parse("vizyon://reply/$threadNotifId/${sanitizeFirestoreId(notificationId).ifBlank { "msg" }}")
+          putExtra(EXTRA_NOTIF_ID, notificationId)
+          putExtra(EXTRA_NOTIF_THREAD_ID, threadNotifId)
+          putExtra(EXTRA_NOTIF_CHANNEL_ID, channelId)
+          putExtra(EXTRA_NOTIF_SENDER_ID, replyPeerId)
+          putExtra(EXTRA_NOTIF_SENDER_NAME, displayNameOnly)
+          putExtra(EXTRA_NOTIF_RECIPIENT_ID, recipientId)
+          putExtra(EXTRA_NOTIF_TARGET_TYPE, targetType)
+          putExtra(EXTRA_NOTIF_TYPE, type.name)
+        }
+      val replyFlags =
+        PendingIntent.FLAG_UPDATE_CURRENT or
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE
+          else 0
+      val replyRequestCode = "reply_${channelId}_${senderKey}".hashCode()
+      val replyPendingIntent =
+        PendingIntent.getBroadcast(
+          appCtx,
+          replyRequestCode,
+          replyIntent,
+          replyFlags
+        )
+      builder.addAction(
+        NotificationCompat.Action.Builder(
+          R.drawable.ic_notif_reply,
+          "Yanıtla",
+          replyPendingIntent
+        )
+          .addRemoteInput(remoteInput)
+          .setAllowGeneratedReplies(true)
+          .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+          .setShowsUserInterface(false)
+          .extend(
+            NotificationCompat.Action.WearableExtender()
+              .setHintDisplayActionInline(true)
+          )
+          .build()
+      )
+    }
+
+    val markReadIntent =
+      Intent(appCtx, VizyonNotificationActionReceiver::class.java).apply {
+        action = ACTION_MARK_READ
+        data = Uri.parse("vizyon://mark_read/$threadNotifId/${sanitizeFirestoreId(notificationId).ifBlank { "msg" }}")
+        putExtra(EXTRA_NOTIF_ID, notificationId)
+        putExtra(EXTRA_NOTIF_THREAD_ID, threadNotifId)
+        putExtra(EXTRA_NOTIF_CHANNEL_ID, channelId)
+        putExtra(EXTRA_NOTIF_SENDER_ID, replyPeerId.ifBlank { senderId })
+        putExtra(EXTRA_NOTIF_SENDER_NAME, displayNameOnly)
+        putExtra(EXTRA_NOTIF_RECIPIENT_ID, recipientId)
+      }
+    val markReadRequestCode = "markread_${channelId}_${senderKey}".hashCode()
+    val markReadPendingIntent =
+      PendingIntent.getBroadcast(
+        appCtx,
+        markReadRequestCode,
+        markReadIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+    builder.addAction(
+      NotificationCompat.Action.Builder(
+        R.drawable.ic_notif_mark_read,
+        "Okundu İşaretle",
+        markReadPendingIntent
+      )
+        .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+        .setShowsUserInterface(false)
+        .build()
+    )
+
+    return builder
   }
 
   private fun restorePersistedThreadHistory(
@@ -613,17 +930,7 @@ object VizyonNotificationHelper {
           .getString(threadKey, "")
           .orEmpty()
       if (raw.isBlank()) return emptyList()
-      val arr = org.json.JSONArray(raw)
-      buildList {
-        for (i in 0 until arr.length()) {
-          val obj = arr.optJSONObject(i) ?: continue
-          val body = obj.optString("b", "").trim()
-          if (body.isBlank()) continue
-          val sender = obj.optString("s", "").trim().ifBlank { "Vizyon Dinleyicisi" }
-          val ts = obj.optLong("t", 0L).takeIf { it > 0L } ?: System.currentTimeMillis()
-          add(MessagingHistoryEntry(senderName = sender, body = body, timestampMs = ts))
-        }
-      }.takeLast(MAX_MESSAGING_STYLE_HISTORY)
+      decodeHistoryJson(raw)
     }.getOrDefault(emptyList())
 
   private fun savePersistedThreadHistory(
@@ -632,22 +939,44 @@ object VizyonNotificationHelper {
     entries: List<MessagingHistoryEntry>
   ) {
     runCatching {
-      val arr = org.json.JSONArray()
-      entries.takeLast(MAX_MESSAGING_STYLE_HISTORY).forEach { e ->
-        arr.put(
-          org.json.JSONObject().apply {
-            put("s", e.senderName)
-            put("b", e.body)
-            put("t", e.timestampMs)
-          }
-        )
-      }
+      val json = encodeHistoryJson(entries)
       context.applicationContext
         .getSharedPreferences(HISTORY_PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
-        .putString(threadKey, arr.toString())
+        .putString(threadKey, json)
         .apply()
     }
+  }
+
+  internal fun encodeHistoryJson(entries: List<MessagingHistoryEntry>): String {
+    val arr = org.json.JSONArray()
+    entries.takeLast(MAX_MESSAGING_STYLE_HISTORY).forEach { e ->
+      arr.put(
+        org.json.JSONObject().apply {
+          put("s", e.senderName)
+          put("b", e.body)
+          put("t", e.timestampMs)
+          put("m", e.isMe)
+        }
+      )
+    }
+    return arr.toString()
+  }
+
+  internal fun decodeHistoryJson(raw: String): List<MessagingHistoryEntry> {
+    if (raw.isBlank()) return emptyList()
+    val arr = org.json.JSONArray(raw)
+    return buildList {
+      for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        val body = obj.optString("b", "").trim()
+        if (body.isBlank()) continue
+        val sender = obj.optString("s", "").trim().ifBlank { "Vizyon Dinleyicisi" }
+        val ts = obj.optLong("t", 0L).takeIf { it > 0L } ?: System.currentTimeMillis()
+        val isMe = obj.optBoolean("m", false)
+        add(MessagingHistoryEntry(senderName = sender, body = body, timestampMs = ts, isMe = isMe))
+      }
+    }.takeLast(MAX_MESSAGING_STYLE_HISTORY)
   }
 
   private fun restoreMessagingHistoryFromActiveNotification(
@@ -665,16 +994,34 @@ object VizyonNotificationHelper {
         .mapNotNull { msg ->
           val body = msg.text?.toString()?.trim().orEmpty()
           if (body.isBlank()) return@mapNotNull null
-          val sender = msg.person?.name?.toString()?.trim()?.ifBlank { null } ?: fallbackSenderName
+          val isMe = msg.person?.key == "vizyon_self_me" || msg.person?.name?.toString() == "Sen"
+          val sender =
+            if (isMe) "Sen"
+            else msg.person?.name?.toString()?.trim()?.ifBlank { null } ?: fallbackSenderName
           MessagingHistoryEntry(
             senderName = sender,
             body = body,
-            timestampMs = msg.timestamp
+            timestampMs = msg.timestamp,
+            isMe = isMe
           )
         }
         .takeLast(MAX_MESSAGING_STYLE_HISTORY)
     }.getOrDefault(emptyList())
   }
+
+  private fun isThreadNotificationCurrentlyActive(
+    context: Context,
+    threadNotifId: Int
+  ): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+    return runCatching {
+      val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+      nm.activeNotifications?.any { it.id == threadNotifId } == true
+    }.getOrDefault(false)
+  }
+
+  private fun normalizeDedupBody(raw: String): String =
+    raw.trim().replace(Regex("\\s+"), " ").lowercase()
 
   private fun loadCircularSenderBitmap(
     avatarUrlOrData: String,

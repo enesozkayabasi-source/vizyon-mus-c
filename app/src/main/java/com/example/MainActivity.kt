@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,6 +35,7 @@ import com.example.data.local.AppearancePreferences
 import com.example.data.local.VizyonDatabase
 import com.example.data.remote.HybridMusicRepository
 import com.example.model.AppAppearanceConfig
+import com.example.notifications.FcmWorkerWakeHelper
 import com.example.notifications.VizyonFcmTokenSync
 import com.example.notifications.VizyonNotificationHelper
 import com.example.player.YouTubeForegroundPlayerManager
@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
     if (FirebaseApp.getApps(applicationContext).isEmpty()) {
       FirebaseApp.initializeApp(applicationContext)
     }
+    FcmWorkerWakeHelper.initContext(applicationContext)
     VizyonNotificationHelper.ensureChannel(applicationContext)
     StudioSoundEngine.warmup(applicationContext)
     enableEdgeToEdge()
@@ -132,72 +133,82 @@ fun VizyonMusicAppRoot(
 
   VizyonMusicTheme(appearance = activeAppearance) {
     val uid = currentUser?.uid
-    val sessionKey = uid ?: "guest_session"
-    key(sessionKey) {
-      val mainViewModel: VizyonMainViewModel =
-        viewModel(
-          key = sessionKey,
-          factory =
-            viewModelFactory {
-              initializer {
-                val app = checkNotNull(this[APPLICATION_KEY])
+    val mainViewModel: VizyonMainViewModel =
+      viewModel(
+        factory =
+          viewModelFactory {
+            initializer {
+              val app = checkNotNull(this[APPLICATION_KEY])
+              runCatching {
                 if (FirebaseApp.getApps(app).isEmpty()) {
                   FirebaseApp.initializeApp(app)
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
-                val firestoreRepo = VizyonFirestoreRepository(db, Firebase.auth)
-                val hybridRepo = HybridMusicRepository()
-                val roomDb = VizyonDatabase.getInstance(app)
-                val playerManager = YouTubeForegroundPlayerManager()
-                VizyonMainViewModel(
-                  currentUserId = uid,
-                  firestoreRepo = firestoreRepo,
-                  localLibraryDao = roomDb.localLibraryDao(),
-                  hybridMusicRepo = hybridRepo,
-                  playerManager = playerManager,
-                  appearancePrefs = appearancePrefs,
-                  appContext = app.applicationContext
-                )
               }
+              val databaseId = runCatching { app.getString(R.string.firestore_database_id) }.getOrDefault("")
+              val db =
+                if (databaseId.isNotBlank()) {
+                  runCatching { FirebaseFirestore.getInstance(databaseId) }.getOrElse { FirebaseFirestore.getInstance() }
+                } else {
+                  FirebaseFirestore.getInstance()
+                }
+              val authInstance = Firebase.auth
+              val firestoreRepo = VizyonFirestoreRepository(db, authInstance)
+              val hybridRepo = HybridMusicRepository()
+              val roomDb = VizyonDatabase.getInstance(app)
+              val playerManager = YouTubeForegroundPlayerManager()
+              VizyonMainViewModel(
+                currentUserId = authInstance.currentUser?.uid,
+                firestoreRepo = firestoreRepo,
+                localLibraryDao = roomDb.localLibraryDao(),
+                hybridMusicRepo = hybridRepo,
+                playerManager = playerManager,
+                appearancePrefs = appearancePrefs,
+                appContext = app.applicationContext
+              )
             }
-        )
-
-      // Foreground-only policy enforcement: pause YouTube IFrame when app leaves foreground
-      val lifecycleOwner = LocalLifecycleOwner.current
-      DisposableEffect(lifecycleOwner, mainViewModel) {
-        val observer = LifecycleEventObserver { _, event ->
-          if (event == Lifecycle.Event.ON_RESUME) {
-            mainViewModel.onHostResumed()
-          } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-            mainViewModel.pauseForBackground()
           }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-          lifecycleOwner.lifecycle.removeObserver(observer)
+      )
+
+    LaunchedEffect(uid, mainViewModel) {
+      mainViewModel.updateAuthenticatedUser(uid)
+    }
+
+    // Foreground-only policy enforcement: pause YouTube IFrame when app leaves foreground
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, mainViewModel) {
+      val observer = LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_RESUME) {
+          mainViewModel.onHostResumed()
+        } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+          mainViewModel.pauseForBackground()
         }
       }
-
-      LaunchedEffect(
-        uid,
-        activeAppearance.onboardingCompleted,
-        activeAppearance.notificationsEnabled,
-        activeAppearance.backgroundNotifServiceEnabled
-      ) {
-        if (activeAppearance.onboardingCompleted) {
-          VizyonFcmTokenSync.syncCurrentUserToken(
-            context = context,
-            uid = uid,
-            notificationsEnabled = activeAppearance.notificationsEnabled,
-            fcmPushEnabled = activeAppearance.backgroundNotifServiceEnabled
-          )
-        }
+      lifecycleOwner.lifecycle.addObserver(observer)
+      onDispose {
+        lifecycleOwner.lifecycle.removeObserver(observer)
       }
+    }
 
-      LaunchedEffect(launchIntent, mainViewModel, uid) {
-        val intentToHandle = launchIntent ?: return@LaunchedEffect
-        val hasNotifExtras =
+    LaunchedEffect(
+      uid,
+      activeAppearance.onboardingCompleted,
+      activeAppearance.notificationsEnabled,
+      activeAppearance.backgroundNotifServiceEnabled
+    ) {
+      if (activeAppearance.onboardingCompleted) {
+        VizyonFcmTokenSync.syncCurrentUserToken(
+          context = context,
+          uid = uid,
+          notificationsEnabled = activeAppearance.notificationsEnabled,
+          fcmPushEnabled = activeAppearance.backgroundNotifServiceEnabled
+        )
+      }
+    }
+
+    LaunchedEffect(launchIntent, mainViewModel, uid) {
+      val intentToHandle = launchIntent ?: return@LaunchedEffect
+      val hasNotifExtras =
+        runCatching {
           !intentToHandle.getStringExtra(VizyonNotificationHelper.EXTRA_NOTIF_ID).isNullOrBlank() ||
             !intentToHandle.getStringExtra(VizyonNotificationHelper.EXTRA_NOTIF_TARGET_TYPE).isNullOrBlank() ||
             !intentToHandle.getStringExtra("notificationId").isNullOrBlank() ||
@@ -205,12 +216,13 @@ fun VizyonMusicAppRoot(
             !intentToHandle.getStringExtra("targetId").isNullOrBlank() ||
             !intentToHandle.getStringExtra("senderId").isNullOrBlank() ||
             !intentToHandle.getStringExtra("type").isNullOrBlank()
-        if (hasNotifExtras && uid == null) {
-          return@LaunchedEffect
-        }
-        mainViewModel.handleNotificationIntent(intentToHandle)
-        onLaunchIntentConsumed()
+        }.getOrDefault(false)
+      if (hasNotifExtras && uid == null) {
+        return@LaunchedEffect
       }
+      runCatching { mainViewModel.handleNotificationIntent(intentToHandle) }
+      onLaunchIntentConsumed()
+    }
 
       val rootRoute =
         when (val loaded = appearanceOrNull) {
@@ -329,6 +341,5 @@ fun VizyonMusicAppRoot(
           }
         }
       }
-    }
   }
 }

@@ -629,8 +629,8 @@ internal fun runLaunchShareStoryPng(
   scope.launch {
     val uri = com.example.ui.stories.StoryBitmapRenderer.renderAndCacheStoryPngUri(context, previewStory)
     if (uri != null) {
-      com.example.ui.stories.StoryBitmapRenderer.launchExternalStoryShareChooser(context, uri, previewStory)
-      onDone(true)
+      val launched = com.example.ui.stories.StoryBitmapRenderer.launchExternalStoryShareChooser(context, uri, previewStory)
+      onDone(launched)
     } else {
       onDone(false)
     }

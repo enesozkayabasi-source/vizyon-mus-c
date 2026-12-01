@@ -667,7 +667,7 @@ fun DataSafetyModalSheet(onDismiss: () -> Unit) {
             }
             Column {
               Text(
-                text = "GOOGLE PLAY DATA SAFETY",
+                text = "GOOGLE PLAY DATA SAFETY • v2.7.0",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold
@@ -715,8 +715,8 @@ fun DataSafetyModalSheet(onDismiss: () -> Unit) {
       }
       item {
         DataSafetySectionCard(
-          title = "5. Anlık Bildirimler (Firestore & FCM)",
-          body = "Uygulama açıkken sosyal ve sohbet bildirimleri Firestore anlık dinleyicisi ile iletilir. Uygulama arka plandayken veya kapalıyken isteğe bağlı Anlık Push Bildirimleri (FCM) için cihaz bildirim anahtarı (fcmToken) şifreli olarak saklanır; çıkış yaptığında veya kapattığında temizlenir. Kalıcı arka plan veri senkronizasyon servisi kullanılmaz."
+          title = "5. Anlık Bildirimler & Satır İçi Yanıt (FCM)",
+          body = "Uygulama açıkken bildirimler Firestore ile, arka planda veya tamamen kapalıyken ise yüksek öncelikli Data-Only FCM ile iletilir. Bildirim çubuğundan doğrudan yanıtla ve okundu işaretleme yalnızca kullanıcının kendi isteğiyle çalışır. İsteğe bağlı fcmToken şifreli tutulur; çıkış veya hesap silmede temizlenir ve kalıcı arka plan servisi çalıştırılmaz."
         )
       }
       item {

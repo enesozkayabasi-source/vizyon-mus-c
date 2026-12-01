@@ -7,11 +7,12 @@ Bu dosya, **Google Play Console** başvuru formlarında ve **ücretsiz (0 TL)** 
 ## 1. Uygulama Kimliği ve Sürüm Bilgileri (Otomatik Güncellendi)
 - **Uygulama Adı (`app_name`)**: `Vizyon Music`
 - **Paket Adı (`applicationId`)**: `com.vizyon.music`
-- **Sürüm Kodu (`versionCode`)**: `2`
-- **Sürüm Adı (`versionName`)**: `2.6.0`
+- **Sürüm Kodu (`versionCode`)**: `3`
+- **Sürüm Adı (`versionName`)**: `2.7.0`
 - **Min / Target SDK**: `24` / `36`
 - **Donanım Özelliği (`RECORD_AUDIO`)**: `required="false"` olarak işaretlendi; mikrofonsuz cihazlar da Play Store'da uygulamayı indirebilir.
 - **Auto Backup (`backup_rules.xml` & `data_extraction_rules.xml`)**: Cihaza özel bildirim geçmişi ve FCM token senkron bayrakları yedekten hariç tutuldu.
+- **Mağaza İçi Veri Güvenliği & Gizlilik Uyumu**: Uygulama içi `DataSafetyModalSheet`, `PRIVACY_POLICY.md` ve `DATA_SAFETY.md` `v2.7.0` sürümüyle güncellendi.
 
 ---
 
@@ -32,7 +33,8 @@ Bu dosya, **Google Play Console** başvuru formlarında ve **ücretsiz (0 TL)** 
    - `PRIVACY_CONTACT_EMAIL`: `enesozkayabasi@gmail.com`
    - `FIRESTORE_DATABASE_ID`: `ai-studio-android-vizyonmu-95f9d1d0-40a5-423e-9c63-5985bfe0fd3c`
 4. Servis ayağa kalkınca sana `https://vizyon-music-fcm-worker.onrender.com` benzeri bir HTTPS URL verecek.
-   - **Render Free Uyku Önleme (İsteğe Bağlı)**: [UptimeRobot](https://uptimerobot.com) veya [cron-job.org](https://cron-job.org) üzerinden her 10 dakikada bir `https://<SENIN-URL>/health` adresine ücretsiz HTTP GET ping atarak servisi 7/24 uyanık tutabilirsin (0 TL).
+   - **Render Free Uyku Önleme (Önerilen — 0 TL)**: Render Free planı 15 dakika trafik almazsa uyku moduna geçer. [UptimeRobot](https://uptimerobot.com) veya [cron-job.org](https://cron-job.org) üzerinden her **5 dakikada bir** `https://<SENIN-URL>/wake` (veya `/health`) adresine ücretsiz HTTP GET ping atarak servisi 7/24 uyanık tut ve olası bekleyen bildirimleri otomatik süpür.
+   - **Anlık Uyandırma (`FCM_WORKER_WAKE_URL` — İsteğe Bağlı)**: AI Studio Secrets panelinde `FCM_WORKER_WAKE_URL` anahtarına Render URL adresini eklersen, uygulama mesaj gönderdiği anda worker'ı `/wake` üzerinden hemen tetikler.
 
 ### B) Firestore İndekslerini Tek Seferlik Oluşturma
 Dual bildirim sorgusu (`sent == false` ve eski APK uyumluluğu için `read == false`) collectionGroup indeksleri gerektirir. İlk çalışmada terminalde (veya Render loglarında) `FAILED_PRECONDITION: The query requires an index` linki çıkarsa o linke 1 kez tıklayıp **Create Index** de; ya da yerel bilgisayarında tek komutla yükle:
@@ -51,20 +53,22 @@ Keşfet, paylaş, dinle: Senkron şarkı sözleri, müzik hikayeleri ve anlık s
 
 ### Tam Açıklama (Türkçe)
 ```text
-Vizyon Music; Türkçe ve global müzik keşfini, senkronize şarkı sözlerini, 24 saatlik müzik hikayelerini ve dinleyiciler arası gerçek zamanlı sohbeti tek bir modern stüdyoda birleştirir.
+Vizyon Music; Türkçe ve global müzik keşfini, senkronize şarkı sözlerini, Instagram tarzı çoklu müzik hikayelerini, kişiselleştirilmiş zevk motorunu ve dinleyiciler arası güvenli anlık sohbeti tek bir modern stüdyoda birleştirir.
 
 Öne Çıkan Özellikler:
 • Keşfet ve Ara: iTunes müzik kataloğu ve resmi YouTube IFrame oynatıcı entegrasyonu ile sevdiğin parçaları ve sanatçıları keşfet.
-• Gerçek Zamanlı Şarkı Sözleri: Dinlediğin parçayla eşzamanlı akan şarkı sözlerini takip et.
-• Müzik Hikayeleri: Favori parçanı özel kart temalarıyla 24 saatlik görsel hikayeler olarak paylaş.
-• Birebir Sohbet ve Sesli Mesaj: Takipçilerinle parça öner, metin veya sesli mesaj gönder.
-• Akıllı Bildirim Kanalları: Takip istekleri, beğeniler, hikayeler ve mesajlar için özelleştirilmiş anlık bildirimler.
-• Google Bulut Yedeği & Kişiselleştirme: AMOLED koyu mod, özel vurgu renkleri ve bulutta korunan profil tercihleri.
+• Kişiselleştirilmiş Zevk Motoru: Ayarlar'daki müzik türü tercihlerin ile dinleme geçmişin harmanlanarak sana özel saatlik Keşfet akışı oluşturulur.
+• Gerçek Zamanlı Şarkı Sözleri: Dinlediğin parçayla eşzamanlı akan senkron şarkı sözlerini takip et.
+• Çoklu Müzik Hikayeleri: Favori parçalarını 24 saatlik görsel hikaye kartları olarak paylaş; süreyle otomatik akan ve ekrana dokunarak geçilen çoklu hikaye deneyimini yaşa.
+• Kitaplık & Dinleme Geçmişi: Favorilerin, çalma listelerin, takip ettiğin sanatçılar ve tam dinleme geçmişin tek ekranda.
+• Birebir Sohbet & Güvenlik: Dinleyicilerle parça öner, metin veya sesli mesaj gönder. Yanlış mesajları "Herkes için sil" ile geri çek, sohbetleri kaydırarak engelle veya şikayet et.
+• İnce Bildirim Paneli & Satır İçi Yanıt: Tek dokunuşla okundu işaretleme, satır içi hızlı yanıt ve bildirim çubuğundan doğrudan iletişim.
+• Güvenlik Kasası & Bulut Yedeği: SHA-256 şifreli kilit mekanizması, AMOLED koyu mod ve Google hesabınla korunan tercihler.
 ```
 
 ### Short Description (English, max 80 chars)
 ```text
-Discover tracks, synced lyrics, 24h music stories, and real-time listener chat.
+Discover tracks, synced lyrics, multi-stories, personal taste, & listener chat.
 ```
 
 ---

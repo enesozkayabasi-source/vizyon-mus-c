@@ -1,18 +1,15 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
-import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,11 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
@@ -45,9 +39,8 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.HorizontalDivider
@@ -73,7 +66,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.model.AccentPalette
 import com.example.model.ApiBridgeStatus
@@ -81,10 +73,10 @@ import com.example.model.AppAppearanceConfig
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
 import com.example.model.BlockedUser
+import com.example.notifications.NotificationDispatchGuard
 import com.example.model.ChatPrivacy
 import com.example.model.CornerDensity
 import com.example.model.StoryCardTheme
-import com.example.notifications.NotificationDispatchGuard
 import com.example.notifications.VizyonNotificationHelper
 import com.example.ui.components.AccountDeletionSecurityCard
 import com.example.ui.components.GlassStudioCard
@@ -137,10 +129,11 @@ internal fun ProfileEditSubScreen(
   initialHandle: String,
   initialBio: String,
   initialShareActivity: Boolean,
+  initialRequireFollowApproval: Boolean = false,
   onBack: () -> Unit,
   onPickProfilePhoto: (Uri) -> Unit,
   onShareActivityToggle: (Boolean) -> Unit,
-  onSaveProfile: (String, String, String, Boolean) -> Unit
+  onSaveProfile: (String, String, String, Boolean, Boolean) -> Unit
 ) {
   BackHandler(onBack = onBack)
 
@@ -148,6 +141,9 @@ internal fun ProfileEditSubScreen(
   var handle by remember(initialHandle) { mutableStateOf(initialHandle) }
   var bio by remember(initialBio) { mutableStateOf(initialBio) }
   var shareActivity by remember(initialShareActivity) { mutableStateOf(initialShareActivity) }
+  var requireFollowApproval by remember(initialRequireFollowApproval) {
+    mutableStateOf(initialRequireFollowApproval)
+  }
 
   val photoPickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -193,7 +189,7 @@ internal fun ProfileEditSubScreen(
                 overflow = TextOverflow.Ellipsis
               )
               Text(
-                text = "Seçilen fotoğraf hikayelerde ve paylaşımlarda eşitlenir.",
+                text = "Fotoğraf hikayelerde ve paylaşımlarda eşitlenir.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
@@ -241,6 +237,111 @@ internal fun ProfileEditSubScreen(
             modifier = Modifier.fillMaxWidth().testTag("edit_profile_bio_input")
           )
 
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Text(
+              text = "Hesap Gizliliği",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+              val publicSelected = !requireFollowApproval
+              Surface(
+                color =
+                  if (publicSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                  else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                shape = RoundedCornerShape(16.dp),
+                modifier =
+                  Modifier.weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(
+                      width = if (publicSelected) 1.5.dp else 0.8.dp,
+                      color =
+                        if (publicSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                      shape = RoundedCornerShape(16.dp)
+                    )
+                    .clickable { requireFollowApproval = false }
+                    .testTag("profile_account_public_btn")
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.Center,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Public,
+                    contentDescription = null,
+                    tint = if (publicSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                  )
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = "Herkese Açık Hesap",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (publicSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                  )
+                }
+              }
+
+              val privateSelected = requireFollowApproval
+              Surface(
+                color =
+                  if (privateSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                  else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                shape = RoundedCornerShape(16.dp),
+                modifier =
+                  Modifier.weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(
+                      width = if (privateSelected) 1.5.dp else 0.8.dp,
+                      color =
+                        if (privateSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                      shape = RoundedCornerShape(16.dp)
+                    )
+                    .clickable { requireFollowApproval = true }
+                    .testTag("profile_account_private_btn")
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.Center,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = if (privateSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                  )
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = "Gizli Hesap",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (privateSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                  )
+                }
+              }
+            }
+            Text(
+              text =
+                if (requireFollowApproval) "Takip istekleri onayını bekler."
+                else "Herkes doğrudan takip edebilir.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.testTag("profile_account_visibility_hint")
+            )
+          }
+
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -253,7 +354,7 @@ internal fun ProfileEditSubScreen(
                 fontWeight = FontWeight.SemiBold
               )
               Text(
-                text = "Sadece profil kartında görünür, akışı kalabalıklaştırmaz.",
+                text = "Sadece profil kartında görünür.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
@@ -272,7 +373,7 @@ internal fun ProfileEditSubScreen(
             text = "Değişiklikleri Kaydet",
             icon = Icons.Rounded.CheckCircle,
             onClick = {
-              onSaveProfile(displayName, handle, bio, shareActivity)
+              onSaveProfile(displayName, handle, bio, shareActivity, requireFollowApproval)
               onBack()
             },
             modifier = Modifier.fillMaxWidth().testTag("save_profile_btn")
@@ -305,16 +406,12 @@ internal fun ProfileAboutPrivacySubScreen(
 ) {
   BackHandler(onBack = onBack)
   val context = LocalContext.current
+  // Suppress unused warning while keeping signature stable across callers
+  @Suppress("UNUSED_EXPRESSION")
+  blockedUsers; onUnblockUser
 
-  val tokenSyncVersion by NotificationDispatchGuard.tokenSyncVersion.collectAsStateWithLifecycle()
   var hasNotificationPermission by remember {
     mutableStateOf(VizyonNotificationHelper.hasNotificationPermission(context))
-  }
-  val cachedFcmToken = remember(firebaseUid, appearance.backgroundNotifServiceEnabled, tokenSyncVersion) {
-    NotificationDispatchGuard.getCachedFcmToken(context)
-  }
-  val isFcmTokenSynced = remember(firebaseUid, cachedFcmToken, appearance.backgroundNotifServiceEnabled, tokenSyncVersion) {
-    NotificationDispatchGuard.isTokenSyncedForUser(context, firebaseUid)
   }
   val notificationPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -323,8 +420,8 @@ internal fun ProfileAboutPrivacySubScreen(
         onRefreshFcmToken()
       }
       onNotifyMessage(
-        if (granted) "Cihaz bildirim izni verildi ve push kaydı yenilendi!"
-        else "Cihaz bildirimi kapalı; bildirimlerin uygulama içi kutuya düşmeye devam edecek."
+        if (granted) "Bildirim izni verildi."
+        else "Cihaz bildirimi kapalı."
       )
     }
 
@@ -336,12 +433,12 @@ internal fun ProfileAboutPrivacySubScreen(
     item {
       ProfileSubPageTopBar(
         title = "Hakkında & Gizlilik",
-        subtitle = "ONAY, ENGELLEME & GİZLİLİK",
+        subtitle = "ONAY & BİLDİRİM",
         onBack = onBack
       )
     }
 
-    // 1. Approval & Chat Privacy Controls at the VERY TOP
+    // 1. Minimal Chat Privacy & Private Account Controls
     item {
       GlassStudioCard(
         highlighted = true,
@@ -353,11 +450,6 @@ internal fun ProfileAboutPrivacySubScreen(
             Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Text("Sohbet & Takip Gizliliği", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
           }
-          Text(
-            text = "Sana kimlerin doğrudan müzik ve mesaj gönderebileceğini belirle.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
           FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ChatPrivacy.entries.forEach { privacy ->
               StudioInteractiveChip(
@@ -375,9 +467,9 @@ internal fun ProfileAboutPrivacySubScreen(
             modifier = Modifier.fillMaxWidth()
           ) {
             Column(modifier = Modifier.weight(1f)) {
-              Text("Takipçi İstek Onayı", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+              Text("Gizli Hesap (Takip Onayı)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
               Text(
-                text = "Yeni takipçiler sana takipçi olarak eklenmeden önce onayını bekler.",
+                text = "Yeni takipçiler onayını bekler.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
@@ -392,237 +484,40 @@ internal fun ProfileAboutPrivacySubScreen(
       }
     }
 
-    // 2. Notification Permission & Controls directly below approval controls
+    // 2. Notification, FCM Push & Battery Settings Card
     item {
+      val isFcmSynced =
+        remember(firebaseUid, appearance.notificationsEnabled, appearance.backgroundNotifServiceEnabled) {
+          NotificationDispatchGuard.isTokenSyncedForUser(context, firebaseUid)
+        }
       ProfileNotificationSettingsCard(
         notificationsEnabled = appearance.notificationsEnabled,
+        backgroundPushEnabled = appearance.backgroundNotifServiceEnabled,
         unreadCount = unreadNotificationCount,
         hasDevicePermission = hasNotificationPermission,
+        isFcmTokenSynced = isFcmSynced,
         onToggleNotifications = onNotificationsToggle,
+        onToggleBackgroundPush = onBackgroundNotifServiceToggle,
         onRequestDevicePermission = {
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
           } else {
             hasNotificationPermission = true
             onRefreshFcmToken()
-            onNotifyMessage("Cihaz bildirimleri etkin!")
+            onNotifyMessage("Cihaz bildirimleri etkin.")
           }
         },
-        onOpenInbox = onOpenNotifications
+        onOpenInbox = onOpenNotifications,
+        onRefreshFcmToken = onRefreshFcmToken,
+        onSendTestNotification = onSendTestNotification
       )
     }
 
-    // 3. Instant Push (FCM) & Killed-State Diagnostics
     item {
-      GlassStudioCard(
-        highlighted = appearance.backgroundNotifServiceEnabled,
-        cornerRadius = 22.dp,
-        modifier = Modifier.fillMaxWidth().testTag("profile_bg_notif_card")
-      ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-              Text("Anlık Push Bildirimleri (FCM)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-            Surface(
-              color =
-                if (isFcmTokenSynced && hasNotificationPermission) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-              shape = RoundedCornerShape(999.dp)
-            ) {
-              Text(
-                text =
-                  when {
-                    !hasNotificationPermission -> "İzin Gerekli"
-                    isFcmTokenSynced -> "Eşitlendi ✓"
-                    cachedFcmToken.isNotBlank() -> "Token Hazır"
-                    else -> "Bekleniyor"
-                  },
-                style = MaterialTheme.typography.labelSmall,
-                color =
-                  if (isFcmTokenSynced && hasNotificationPermission) MaterialTheme.colorScheme.primary
-                  else MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-              )
-            }
-          }
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Uygulama kapalıyken anlık push al",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = "Uygulama tamamen kapatıldığında Firebase Cloud Messaging (FCM HTTP v1) ve anlık bildirim sunucusu ile MessagingStyle bildirimlerini sesli ve görünür şekilde teslim eder.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-            Switch(
-              checked = appearance.backgroundNotifServiceEnabled,
-              onCheckedChange = onBackgroundNotifServiceToggle,
-              modifier = Modifier.testTag("profile_bg_notif_switch")
-            )
-          }
-
-          Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.56f),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              val tokenSummary =
-                if (cachedFcmToken.length > 14) "${cachedFcmToken.take(8)}…${cachedFcmToken.takeLast(6)}"
-                else if (cachedFcmToken.isNotBlank()) cachedFcmToken
-                else "Henüz alınmadı"
-              val ignoringBatteryOpt =
-                remember(context) {
-                  val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                  pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
-                }
-              Text(
-                text = "FCM Token: $tokenSummary • Kanal: ${VizyonNotificationHelper.CHANNEL_MESSAGES}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2
-              )
-              Text(
-                text =
-                  if (ignoringBatteryOpt) {
-                    "Pil modu: Kısıtlamasız (Samsung / Xiaomi / Oppo kapalı bildirim için hazır)"
-                  } else {
-                    "Pil modu: Standart (Son uygulamalardan kapatınca bildirim için pil ayarını 'Kısıtlamasız' yapabilirsin)"
-                  },
-                style = MaterialTheme.typography.labelSmall,
-                color =
-                  if (ignoringBatteryOpt) MaterialTheme.colorScheme.primary
-                  else MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-          }
-
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            StudioGlassButton(
-              text = "Token Yenile",
-              icon = Icons.Rounded.Refresh,
-              onClick = onRefreshFcmToken,
-              modifier = Modifier.weight(1f).testTag("refresh_fcm_token_btn")
-            )
-            StudioGlassButton(
-              text = "Test Bildirimi",
-              icon = Icons.AutoMirrored.Rounded.Send,
-              onClick = onSendTestNotification,
-              tintColor = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.weight(1f).testTag("send_local_test_notif_btn")
-            )
-          }
-
-          StudioGlassButton(
-            text = "Pil & Arka Plan Ayarı (Kısıtlamasız)",
-            icon = Icons.Rounded.BatteryChargingFull,
-            onClick = {
-              runCatching {
-                context.startActivity(
-                  Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", context.packageName, null)
-                  ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                )
-              }
-            },
-            modifier = Modifier.fillMaxWidth().testTag("open_app_battery_settings_btn")
-          )
-        }
-      }
+      ProfileThermalSaverCard()
     }
 
-    // 4. Blocked Users Management promoted to upper section
-    item {
-      GlassStudioCard(
-        highlighted = blockedUsers.isNotEmpty(),
-        cornerRadius = 22.dp,
-        modifier = Modifier.fillMaxWidth().testTag("blocked_users_management_card")
-      ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Icon(Icons.Rounded.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-              Text("Engellenen Kullanıcılar", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-            Text(
-              text = "${blockedUsers.size}",
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.primary,
-              fontWeight = FontWeight.Bold
-            )
-          }
-          if (blockedUsers.isEmpty()) {
-            Text(
-              text = "Engellediğin bir kullanıcı bulunmuyor.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-          } else {
-            blockedUsers.forEach { blocked ->
-              Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.56f),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-              ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
-                  modifier = Modifier.padding(10.dp)
-                ) {
-                  StudioAvatar(
-                    photoUrlOrPath = blocked.photoUrl,
-                    contentDescription = blocked.displayName,
-                    size = 38.dp
-                  )
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = blocked.displayName.ifBlank { "Kullanıcı" },
-                      style = MaterialTheme.typography.titleSmall,
-                      fontWeight = FontWeight.Bold,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                      text = blocked.handle.ifBlank { "@vizyon" },
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      maxLines = 1
-                    )
-                  }
-                  StudioGlassButton(
-                    text = "Engeli Kaldır",
-                    onClick = { onUnblockUser(blocked.blockedUserId.ifBlank { blocked.id }) },
-                    modifier = Modifier.testTag("unblock_user_btn_${blocked.blockedUserId.ifBlank { blocked.id }}")
-                  )
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 5. Informational App & Privacy Principles moved below actionable controls
+    // 3. Concise App & Data Safety Info
     item {
       GlassStudioCard(
         highlighted = false,
@@ -644,7 +539,7 @@ internal fun ProfileAboutPrivacySubScreen(
               shape = RoundedCornerShape(999.dp)
             ) {
               Text(
-                text = "v${BuildConfig.VERSION_NAME} Studio",
+                text = "v${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold,
@@ -652,28 +547,22 @@ internal fun ProfileAboutPrivacySubScreen(
               )
             }
           }
-          Text(
-            text = "Türk ve global müzik keşfi, 24 saatlik görsel müzik hikayeleri, takipçilerle birebir sohbet ve gerçek zamanlı senkronlu şarkı sözleri için tasarlanmış modern stüdyo.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
           Surface(
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.56f),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
           ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
-                Text("Gizlilik & Veri İlkeleri", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Gizlilik İlkeleri", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
               }
-              Text("• Fotoğraf seçimi sıfır depolama izniyle Android Fotoğraf Seçici üzerinden yapılır.", style = MaterialTheme.typography.bodySmall)
-              Text("• Stüdyo kasa şifresi cihazda SHA-256 + rastgele tuz ile korunur.", style = MaterialTheme.typography.bodySmall)
-              Text("• Google bulut yedeği isteğe bağlıdır; tüm verilerini istediğin an kalıcı silebilirsin.", style = MaterialTheme.typography.bodySmall)
+              Text("• Fotoğraf seçimi depolama izni olmadan yapılır.", style = MaterialTheme.typography.bodySmall)
+              Text("• Kasa şifresi SHA-256 ile korunur; verilerin istediğin an silinebilir.", style = MaterialTheme.typography.bodySmall)
             }
           }
           StudioGlassButton(
-            text = "Veri Güvenliği Beyanı (Data Safety)",
+            text = "Veri Güvenliği Beyanı",
             icon = Icons.Rounded.VerifiedUser,
             onClick = onOpenDataSafety,
             modifier = Modifier.fillMaxWidth().testTag("open_data_safety_btn")

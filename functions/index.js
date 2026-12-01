@@ -30,7 +30,7 @@ function channelForNotificationType(rawType) {
   if (type === "FOLLOW" || type === "FOLLOW_REQUEST") {
     return "vizyon_social_follows_v6";
   }
-  if (type === "STORY") {
+  if (type === "STORY" || type === "STORY_LIKE") {
     return "vizyon_social_stories_v6";
   }
   if (type === "LIKE" || type === "COMMENT" || type === "REPOST") {
@@ -47,7 +47,7 @@ function defaultTargetTypeForType(rawType) {
   if (type === "FOLLOW") return "PROFILE";
   if (type === "FOLLOW_REQUEST" || type === "MESSAGE_REQUEST") return "REQUESTS";
   if (type === "LIKE" || type === "COMMENT" || type === "REPOST") return "POST";
-  if (type === "STORY") return "STORY";
+  if (type === "STORY" || type === "STORY_LIKE") return "STORY";
   return "CHAT";
 }
 

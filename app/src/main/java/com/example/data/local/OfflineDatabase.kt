@@ -19,9 +19,12 @@ import com.example.model.DirectMessageType
 import com.example.model.FollowConnection
 import com.example.model.FollowedArtist
 import com.example.model.MusicStoryItem
+import com.example.model.MusicTrack
+import com.example.model.PlaybackHistoryRecord
 import com.example.model.Playlist
 import com.example.model.SavedTrack
 import com.example.model.StoryCardTheme
+import com.example.model.TrackSource
 import com.example.model.UserNotification
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.flow.Flow
@@ -250,6 +253,7 @@ data class LocalStoryEntity(
   val source: String,
   val note: String,
   val cardTheme: String = StoryCardTheme.NEON_WAVE.name,
+  val likesCount: Long = 0L,
   val createdAtMs: Long = System.currentTimeMillis(),
   val expiresAtMillis: Long = System.currentTimeMillis() + 86_400_000L
 ) {
@@ -270,6 +274,7 @@ data class LocalStoryEntity(
       note = note,
       cardTheme = cardTheme,
       visibility = "PUBLIC",
+      likesCount = likesCount,
       expiresAtMillis = expiresAtMillis,
       createdAt = Timestamp(Date(createdAtMs)),
       updatedAt = Timestamp(Date(createdAtMs))
@@ -345,6 +350,8 @@ data class LocalDirectMessageEntity(
   val senderAvatarUrl: String = "",
   val text: String,
   val messageType: String = DirectMessageType.TEXT.name,
+  val stickerId: String = "",
+  val reactionsJson: String = "",
   val audioBase64: String = "",
   val audioDurationMs: Long = 0L,
   val trackId: String = "",
@@ -353,10 +360,27 @@ data class LocalDirectMessageEntity(
   val albumArtUrl: String = "",
   val youtubeVideoId: String = "",
   val source: String = "",
+  val storyId: String = "",
+  val storyOwnerId: String = "",
+  val storyOwnerName: String = "",
+  val storyTheme: String = "",
+  val storyNote: String = "",
+  val deletedForEveryone: Boolean = false,
+  val deletedAtMillis: Long = 0L,
   val createdAtMs: Long = System.currentTimeMillis()
 ) {
-  fun toDirectChatMessage(): DirectChatMessage =
-    DirectChatMessage(
+  fun toDirectChatMessage(): DirectChatMessage {
+    val reactionsMap =
+      if (reactionsJson.isBlank()) emptyMap()
+      else {
+        reactionsJson.split(";")
+          .filter { it.contains(":") }
+          .associate {
+            val parts = it.split(":", limit = 2)
+            parts[0] to parts[1]
+          }
+      }
+    return DirectChatMessage(
       id = id,
       chatId = chatId,
       participantIds = listOf("local", peerId),
@@ -366,6 +390,8 @@ data class LocalDirectMessageEntity(
       senderAvatarUrl = senderAvatarUrl,
       text = text,
       messageType = messageType,
+      stickerId = stickerId,
+      reactions = reactionsMap,
       audioBase64 = audioBase64,
       audioDurationMs = audioDurationMs,
       trackId = trackId,
@@ -374,8 +400,50 @@ data class LocalDirectMessageEntity(
       albumArtUrl = albumArtUrl,
       youtubeVideoId = youtubeVideoId,
       source = source,
+      storyId = storyId,
+      storyOwnerId = storyOwnerId,
+      storyOwnerName = storyOwnerName,
+      storyTheme = storyTheme,
+      storyNote = storyNote,
+      deletedForEveryone = deletedForEveryone,
+      deletedAtMillis = deletedAtMillis,
       createdAt = Timestamp(Date(createdAtMs)),
       updatedAt = Timestamp(Date(createdAtMs))
+    )
+  }
+}
+
+@Entity(tableName = "local_playback_history")
+data class LocalPlaybackHistoryEntity(
+  @PrimaryKey val trackId: String,
+  val title: String,
+  val artistId: String,
+  val artistName: String,
+  val albumName: String,
+  val artworkUrl: String,
+  val youtubeVideoId: String,
+  val durationMs: Long,
+  val source: String,
+  val categoryTag: String = "",
+  val playedAtMs: Long = System.currentTimeMillis(),
+  val playCount: Int = 1
+) {
+  fun toPlaybackHistoryRecord(): PlaybackHistoryRecord =
+    PlaybackHistoryRecord(
+      track = MusicTrack(
+        trackId = trackId,
+        title = title,
+        artistId = artistId,
+        artistName = artistName,
+        albumName = albumName,
+        artworkUrl = artworkUrl,
+        youtubeVideoId = youtubeVideoId,
+        durationMs = durationMs,
+        source = TrackSource.fromRaw(source),
+        categoryTag = categoryTag.ifBlank { "Trendler" }
+      ),
+      playedAtMs = playedAtMs,
+      playCount = playCount.coerceAtLeast(1)
     )
 }
 
@@ -563,8 +631,33 @@ interface LocalLibraryDao {
   @Query("DELETE FROM local_direct_messages WHERE id = :messageId")
   suspend fun deleteDirectMessageById(messageId: String)
 
+  @Query(
+    """
+    UPDATE local_direct_messages
+    SET deletedForEveryone = 1,
+        deletedAtMillis = :deletedAtMs,
+        text = 'Bu mesaj herkes için silindi',
+        messageType = 'TEXT',
+        audioBase64 = '',
+        audioDurationMs = 0,
+        trackId = '',
+        trackTitle = '',
+        artistName = '',
+        albumArtUrl = '',
+        youtubeVideoId = ''
+    WHERE id = :messageId
+    """
+  )
+  suspend fun markDirectMessageDeletedForEveryone(messageId: String, deletedAtMs: Long)
+
   @Query("DELETE FROM local_direct_messages")
   suspend fun deleteAllDirectMessages()
+
+  @Query("UPDATE local_direct_messages SET reactionsJson = :reactionsJson WHERE id = :msgId")
+  suspend fun updateLocalMessageReactions(msgId: String, reactionsJson: String)
+
+  @Query("UPDATE local_stories SET likesCount = :likesCount WHERE id = :storyId")
+  suspend fun updateLocalStoryLikesCount(storyId: String, likesCount: Long)
 
   @Query("SELECT * FROM local_blocked_users ORDER BY createdAtMs DESC")
   fun observeBlockedUsers(): Flow<List<LocalBlockedUserEntity>>
@@ -577,6 +670,24 @@ interface LocalLibraryDao {
 
   @Query("DELETE FROM local_blocked_users")
   suspend fun deleteAllBlockedUsers()
+
+  @Query("SELECT * FROM local_playback_history ORDER BY playedAtMs DESC LIMIT 200")
+  fun observePlaybackHistory(): Flow<List<LocalPlaybackHistoryEntity>>
+
+  @Query("SELECT * FROM local_playback_history ORDER BY playedAtMs DESC LIMIT :limit")
+  suspend fun getTopPlaybackHistory(limit: Int = 50): List<LocalPlaybackHistoryEntity>
+
+  @Query("SELECT * FROM local_playback_history WHERE trackId = :trackId LIMIT 1")
+  suspend fun getPlaybackHistoryItem(trackId: String): LocalPlaybackHistoryEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertPlaybackHistory(entity: LocalPlaybackHistoryEntity)
+
+  @Query("DELETE FROM local_playback_history WHERE trackId = :trackId")
+  suspend fun deletePlaybackHistoryItem(trackId: String)
+
+  @Query("DELETE FROM local_playback_history")
+  suspend fun deleteAllPlaybackHistory()
 
   suspend fun clearAllUserData() {
     deleteAllPlaylistTracks()
@@ -591,6 +702,7 @@ interface LocalLibraryDao {
     deleteAllFollowing()
     deleteAllDirectMessages()
     deleteAllBlockedUsers()
+    deleteAllPlaybackHistory()
   }
 }
 
@@ -607,9 +719,10 @@ interface LocalLibraryDao {
     LocalNotificationEntity::class,
     LocalFollowingEntity::class,
     LocalDirectMessageEntity::class,
-    LocalBlockedUserEntity::class
+    LocalBlockedUserEntity::class,
+    LocalPlaybackHistoryEntity::class
   ],
-  version = 8,
+  version = 10,
   exportSchema = false
 )
 abstract class VizyonDatabase : RoomDatabase() {

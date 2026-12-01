@@ -106,7 +106,7 @@ test("channelForNotificationType maps all Vizyon channels to v6 IDs", () => {
   assert.equal(channelForNotificationType("MESSAGE_REQUEST"), "vizyon_social_messages_v6");
 });
 
-test("processNotificationSnapshot delivers Notification+Data payload once via atomic sent claim", async () => {
+test("processNotificationSnapshot delivers high-priority DATA-ONLY payload once via atomic sent claim", async () => {
   const notifPath = "users/u_recv_1/notifications/notif_101";
   const db = createFakeFirestore({
     "users/u_recv_1": {
@@ -146,12 +146,12 @@ test("processNotificationSnapshot delivers Notification+Data payload once via at
   assert.equal(telemetry.stats.sentCount, 1);
   const p = sentPayloads[0];
   assert.equal(p.token, "fcm_tok_valid_123");
-  assert.equal(p.notification.title, "Deniz");
-  assert.equal(p.notification.body, "Bunu dinle (♪ Firuze)");
+  assert.equal(p.notification, undefined);
   assert.equal(p.android.priority, "high");
-  assert.equal(p.android.notification.channelId, "vizyon_social_messages_v6");
-  assert.equal(p.android.notification.visibility, "public");
-  assert.equal(p.android.notification.priority, "max");
+  assert.equal(p.android.notification, undefined);
+  assert.equal(p.data.senderName, "Deniz");
+  assert.equal(p.data.message, "Bunu dinle (♪ Firuze)");
+  assert.equal(p.data.channelId, "vizyon_social_messages_v6");
   assert.equal(p.data.notificationId, "notif_101");
   assert.equal(p.data.targetType, "CHAT");
   assert.equal(p.data.targetId, "u_sender_1");
@@ -196,7 +196,7 @@ test("processNotificationSnapshot delivers legacy notification missing sent fiel
   await processNotificationSnapshot(db, messaging, snap);
 
   assert.equal(sentPayloads.length, 1);
-  assert.equal(sentPayloads[0].android.notification.channelId, "vizyon_social_follows_v6");
+  assert.equal(sentPayloads[0].data.channelId, "vizyon_social_follows_v6");
   assert.equal(db.store.get(notifPath).sent, true);
 });
 
@@ -251,11 +251,19 @@ test("cleanDisplayNameOnly and sanitizeNotificationBody strip handles cleanly", 
   assert.equal(defaultTargetTypeForType("FOLLOW_REQUEST"), "REQUESTS");
 });
 
-test("HTTP server exposes /health JSON and Play Console /privacy & /account-deletion pages", async () => {
+test("HTTP server exposes /health, /wake sweep trigger, and Play Console legal pages", async () => {
   const telemetry = createWorkerTelemetry("gen-lang-client-0103909720", "db_1");
   telemetry.listeners.sentQuery = "listening";
   telemetry.listeners.legacyReadQuery = "listening";
-  const server = startHttpServer(telemetry, { port: 0, supportEmail: "destek@vizyon.app" });
+  let wakeCalls = 0;
+  const server = startHttpServer(telemetry, {
+    port: 0,
+    supportEmail: "destek@vizyon.app",
+    onWake: async () => {
+      wakeCalls += 1;
+      return 2;
+    }
+  });
 
   try {
     if (!server.listening) {
@@ -268,6 +276,14 @@ test("HTTP server exposes /health JSON and Play Console /privacy & /account-dele
     assert.equal(parsed.ok, true);
     assert.equal(parsed.status, "listening");
 
+    const wakeRes = await httpGet(port, "/wake");
+    assert.equal(wakeRes.statusCode, 200);
+    const wakeParsed = JSON.parse(wakeRes.body);
+    assert.equal(wakeParsed.ok, true);
+    assert.equal(wakeParsed.woke, true);
+    assert.equal(wakeParsed.swept, 2);
+    assert.equal(wakeCalls, 1);
+
     const privacyRes = await httpGet(port, "/privacy");
     assert.equal(privacyRes.statusCode, 200);
     assert.match(privacyRes.body, /Gizlilik Politikası/);
@@ -277,6 +293,19 @@ test("HTTP server exposes /health JSON and Play Console /privacy & /account-dele
     assert.equal(delRes.statusCode, 200);
     assert.match(delRes.body, /Hesap ve Veri Silme/);
     assert.match(delRes.body, /com\.vizyon\.music/);
+
+    const headRes = await new Promise((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port, path: "/wake", method: "HEAD" }, (res) => {
+        let body = "";
+        res.on("data", (chunk) => { body += chunk; });
+        res.on("end", () => resolve({ statusCode: res.statusCode, body }));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(headRes.statusCode, 200);
+    assert.equal(headRes.body, "");
+    assert.equal(wakeCalls, 2);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

@@ -8,6 +8,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.notifications.FcmWorkerWakeHelper
 import com.example.notifications.VizyonNotificationHelper
 import com.example.security.PasscodeSecurityHelper
 import com.example.util.DevicePerfHelper
@@ -25,6 +26,7 @@ class VizyonApplication : Application(), ImageLoaderFactory {
     if (FirebaseApp.getApps(this).isEmpty()) {
       runCatching { FirebaseApp.initializeApp(this) }
     }
+    FcmWorkerWakeHelper.initContext(this)
     VizyonNotificationHelper.ensureChannel(this)
     appScope.launch {
       DevicePerfHelper.pruneLegacyCachesIfNeeded(applicationContext)

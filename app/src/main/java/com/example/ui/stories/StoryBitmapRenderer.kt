@@ -17,11 +17,12 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import androidx.core.graphics.drawable.toBitmap
-import coil.ImageLoader
+import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.model.MusicStoryItem
 import com.example.model.StoryCardTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -31,18 +32,27 @@ import kotlin.math.abs
 object StoryBitmapRenderer {
   private const val CARD_WIDTH = 1080
   private const val CARD_HEIGHT = 1920
+  private const val COMPACT_CARD_WIDTH = 720
+  private const val COMPACT_CARD_HEIGHT = 1280
 
   suspend fun renderAndCacheStoryPngUri(
     context: Context,
     story: MusicStoryItem
   ): Uri? =
     withContext(Dispatchers.IO) {
-      val artworkBitmap = loadBitmapSafe(context, story.albumArtUrl, 640)
-      val avatarBitmap = loadBitmapSafe(context, story.userAvatarUrl, 200)
-      val bitmap = drawStoryCardBitmap(story, artworkBitmap, avatarBitmap)
-
-      runCatching {
-        val dir = File(context.cacheDir, "story_cards")
+      val appCtx = context.applicationContext ?: context
+      val artworkBitmap = loadBitmapSafe(appCtx, story.albumArtUrl, 640)
+      val avatarBitmap = loadBitmapSafe(appCtx, story.userAvatarUrl, 200)
+      var bitmap: Bitmap? = null
+      try {
+        bitmap =
+          try {
+            drawStoryCardBitmap(story, artworkBitmap, avatarBitmap, CARD_WIDTH, CARD_HEIGHT)
+          } catch (_: OutOfMemoryError) {
+            System.gc()
+            drawStoryCardBitmap(story, artworkBitmap, avatarBitmap, COMPACT_CARD_WIDTH, COMPACT_CARD_HEIGHT)
+          }
+        val dir = File(appCtx.cacheDir, "story_cards")
         if (!dir.exists()) dir.mkdirs()
         val now = System.currentTimeMillis()
         dir.listFiles()?.forEach { old ->
@@ -54,16 +64,23 @@ object StoryBitmapRenderer {
         FileOutputStream(outFile).use { stream ->
           bitmap.compress(Bitmap.CompressFormat.PNG, 96, stream)
         }
-        bitmap.recycle()
-        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-      }.getOrNull()
+        FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.fileprovider", outFile)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+        null
+      } finally {
+        runCatching { bitmap?.recycle() }
+        runCatching { artworkBitmap?.recycle() }
+        runCatching { avatarBitmap?.recycle() }
+      }
     }
 
   fun launchExternalStoryShareChooser(
     context: Context,
     imageUri: Uri,
     story: MusicStoryItem
-  ) {
+  ): Boolean {
     val caption =
       buildString {
         append("Vizyon Music'te dinliyorum: ${story.trackTitle} — ${story.artistName}")
@@ -80,15 +97,21 @@ object StoryBitmapRenderer {
       }
     val chooser = Intent.createChooser(shareIntent, "Hikaye Kartını Paylaş")
     chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    context.startActivity(chooser)
+    return runCatching {
+      context.startActivity(chooser)
+      true
+    }.getOrDefault(false)
   }
 
   private suspend fun loadBitmapSafe(context: Context, urlOrPath: String, targetSize: Int): Bitmap? {
     if (urlOrPath.isBlank()) return null
-    return runCatching {
-      val loader = ImageLoader(context)
+    return try {
+      val loader = Coil.imageLoader(context)
       val model: Any =
-        if (urlOrPath.startsWith("http", ignoreCase = true) || urlOrPath.startsWith("content://")) {
+        if (urlOrPath.startsWith("http", ignoreCase = true) ||
+          urlOrPath.startsWith("content://") ||
+          urlOrPath.startsWith("data:")
+        ) {
           urlOrPath
         } else {
           File(urlOrPath)
@@ -105,21 +128,31 @@ object StoryBitmapRenderer {
       } else {
         null
       }
-    }.getOrNull()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Throwable) {
+      null
+    }
   }
 
   private fun drawStoryCardBitmap(
     story: MusicStoryItem,
     artwork: Bitmap?,
-    avatar: Bitmap?
+    avatar: Bitmap?,
+    targetWidth: Int,
+    targetHeight: Int
   ): Bitmap {
     val theme = StoryCardTheme.fromRaw(story.cardTheme)
     val startColor = theme.startColorHex.toInt()
     val endColor = theme.endColorHex.toInt()
     val accentColor = theme.accentColorHex.toInt()
 
-    val bitmap = Bitmap.createBitmap(CARD_WIDTH, CARD_HEIGHT, Bitmap.Config.ARGB_8888)
+    val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
+    if (targetWidth != CARD_WIDTH) {
+      val scale = targetWidth.toFloat() / CARD_WIDTH.toFloat()
+      canvas.scale(scale, scale)
+    }
 
     // 1. Background Studio Gradient
     val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -144,7 +177,7 @@ object StoryBitmapRenderer {
     val headerTop = 120f
     val avatarSize = 112f
     val avatarRect = RectF(96f, headerTop, 96f + avatarSize, headerTop + avatarSize)
-    if (avatar != null) {
+    if (avatar != null && !avatar.isRecycled) {
       val path = Path().apply { addOval(avatarRect, Path.Direction.CW) }
       canvas.save()
       canvas.clipPath(path)
@@ -204,7 +237,7 @@ object StoryBitmapRenderer {
     val artClip = Path().apply { addRoundRect(artRect, 42f, 42f, Path.Direction.CW) }
     canvas.save()
     canvas.clipPath(artClip)
-    if (artwork != null) {
+    if (artwork != null && !artwork.isRecycled) {
       canvas.drawBitmap(artwork, null, artRect, Paint(Paint.ANTI_ALIAS_FLAG))
     } else {
       val fallbackArtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -231,10 +264,11 @@ object StoryBitmapRenderer {
       textSize = 54f
       typeface = Typeface.DEFAULT_BOLD
     }
+    val safeTitle = story.trackTitle.ifBlank { "Vizyon Parçası" }
     val titleLayout = StaticLayout.Builder.obtain(
-      story.trackTitle.ifBlank { "Vizyon Parçası" },
+      safeTitle,
       0,
-      story.trackTitle.ifBlank { "Vizyon Parçası" }.length,
+      safeTitle.length,
       titlePaint,
       (CARD_WIDTH - 296).coerceAtLeast(300)
     )

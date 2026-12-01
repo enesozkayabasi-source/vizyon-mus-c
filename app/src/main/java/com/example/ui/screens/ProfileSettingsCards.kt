@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,14 +23,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -34,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,9 +63,13 @@ import com.example.model.AppAppearanceConfig
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
 import com.example.model.CornerDensity
+import com.example.notifications.NotificationDispatchGuard
 import com.example.ui.components.GlassStudioCard
 import com.example.ui.components.StudioGlassButton
+import com.example.ui.components.StudioGradientCtaButton
 import com.example.ui.components.StudioInteractiveChip
+import com.example.util.DevicePerfHelper
+import kotlinx.coroutines.launch
 
 @Composable
 fun ProfileNotificationSettingsCard(
@@ -63,12 +78,30 @@ fun ProfileNotificationSettingsCard(
   hasDevicePermission: Boolean,
   onToggleNotifications: (Boolean) -> Unit,
   onRequestDevicePermission: () -> Unit,
-  onOpenInbox: () -> Unit
+  onOpenInbox: () -> Unit,
+  backgroundPushEnabled: Boolean = true,
+  isFcmTokenSynced: Boolean = false,
+  onToggleBackgroundPush: (Boolean) -> Unit = {},
+  onRefreshFcmToken: () -> Unit = {},
+  onSendTestNotification: () -> Unit = {}
 ) {
+  val context = LocalContext.current
+  val isIgnoringBatteryOpt =
+    remember(context) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        runCatching {
+          val pm = context.getSystemService(PowerManager::class.java)
+          pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+        }.getOrDefault(true)
+      } else {
+        true
+      }
+    }
+
   GlassStudioCard(
     highlighted = false,
     cornerRadius = 22.dp,
-    modifier = Modifier.fillMaxWidth()
+    modifier = Modifier.fillMaxWidth().testTag("profile_notifications_card")
   ) {
     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
       Row(
@@ -80,24 +113,24 @@ fun ProfileNotificationSettingsCard(
           Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
           Spacer(modifier = Modifier.width(8.dp))
           Text(
-            text = "Kişisel Bildirim Ayarları",
+            text = "Bildirimler & Push",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold
           )
         }
-        if (unreadCount > 0) {
-          Surface(
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-            shape = RoundedCornerShape(999.dp)
-          ) {
-            Text(
-              text = "$unreadCount yeni",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.primary,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-            )
-          }
+        Surface(
+          onClick = onOpenInbox,
+          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+          shape = RoundedCornerShape(999.dp),
+          modifier = Modifier.testTag("open_notif_inbox_from_settings_btn")
+        ) {
+          Text(
+            text = if (unreadCount > 0) "Panel ($unreadCount)" else "Bildirim Paneli",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+          )
         }
       }
 
@@ -107,9 +140,13 @@ fun ProfileNotificationSettingsCard(
         modifier = Modifier.fillMaxWidth()
       ) {
         Column(modifier = Modifier.weight(1f)) {
-          Text("Takipçi ve beğeni bildirimleri", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
           Text(
-            text = "Seni takip eden veya şarkını beğenen olunca anında bildirim mesajı al.",
+            text = "Anlık Bildirimler",
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold
+          )
+          Text(
+            text = "Uygulama içi konuşma paneli ve ses uyarıları",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -121,21 +158,138 @@ fun ProfileNotificationSettingsCard(
         )
       }
 
-      Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        StudioGlassButton(
-          text = "Bildirim Kutusu",
-          onClick = onOpenInbox,
-          modifier = Modifier.weight(1f).testTag("notifications_open_inbox_btn")
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Uygulama Kapalıyken Push (FCM)",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold
+          )
+          Text(
+            text = "Uygulama kapalıyken anında mesaj ve bildirim teslimatı",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+        Switch(
+          checked = backgroundPushEnabled,
+          onCheckedChange = onToggleBackgroundPush,
+          modifier = Modifier.testTag("background_push_switch")
         )
-        if (!hasDevicePermission) {
-          StudioGlassButton(
-            text = "Cihaz İzni Ver",
-            onClick = onRequestDevicePermission,
-            tintColor = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.weight(1f).testTag("request_device_notif_permission_btn")
+      }
+
+      if (!hasDevicePermission) {
+        StudioGlassButton(
+          text = "Cihaz Bildirim İzni Ver",
+          onClick = onRequestDevicePermission,
+          tintColor = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.fillMaxWidth().testTag("request_device_notif_permission_btn")
+        )
+      }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.weight(1f)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.CloudDone,
+            contentDescription = null,
+            tint =
+              if (isFcmTokenSynced) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+          )
+          Text(
+            text =
+              if (isFcmTokenSynced) "FCM Cihaz Tokenı: Eşitlendi ✓"
+              else "FCM Cihaz Tokenı: Eşitleme bekliyor",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color =
+              if (isFcmTokenSynced) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.onSurfaceVariant
           )
         }
       }
+
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        StudioGlassButton(
+          text = "Token Eşitle",
+          icon = Icons.Rounded.Refresh,
+          onClick = onRefreshFcmToken,
+          tintColor = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.weight(1f).testTag("refresh_fcm_token_btn")
+        )
+        StudioGlassButton(
+          text = "Test Bildirimi",
+          icon = Icons.Rounded.NotificationsActive,
+          onClick = onSendTestNotification,
+          tintColor = MaterialTheme.colorScheme.secondary,
+          modifier = Modifier.weight(1f).testTag("send_local_test_notif_btn")
+        )
+      }
+
+      if (!isIgnoringBatteryOpt && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        Surface(
+          color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(10.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.BatteryAlert,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.secondary
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Pil Kısıtlaması Açık",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold
+              )
+              Text(
+                text = "Uygulama kapalıyken anlık push için pil optimizasyonunu 'Kısıtlanmamış' yap.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+            StudioGlassButton(
+              text = "Pil Ayarı",
+              onClick = {
+                runCatching {
+                  context.startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                  )
+                }
+              },
+              tintColor = MaterialTheme.colorScheme.secondary,
+              modifier = Modifier.testTag("open_battery_settings_btn")
+            )
+          }
+        }
+      }
+
     }
   }
 }
@@ -831,6 +985,49 @@ fun ProfileFavoriteGenresCard(
           )
         }
       }
+    }
+  }
+}
+
+@Composable
+fun ProfileThermalSaverCard() {
+  val context = LocalContext.current
+  var thermalActive by remember { mutableStateOf(DevicePerfHelper.isThermalSaverActive(context)) }
+
+  GlassStudioCard(
+    highlighted = thermalActive,
+    cornerRadius = 22.dp,
+    modifier = Modifier.fillMaxWidth().testTag("profile_thermal_saver_card")
+  ) {
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+          Icon(Icons.Rounded.BatteryAlert, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = "Isınma & Pil Tasarrufu (Eski Cihaz Opt.)",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+          )
+        }
+        Switch(
+          checked = thermalActive,
+          onCheckedChange = { active ->
+            thermalActive = active
+            DevicePerfHelper.setThermalSaverActive(context, active)
+          },
+          modifier = Modifier.testTag("thermal_saver_switch")
+        )
+      }
+      Text(
+        text = "Telefonun ısınmasını önlemek ve eski/düşük donanımlı cihazlarda akıcı çalışmak için animasyon yükünü, GPU geçişlerini ve bellek kullanımını otomatik olarak optimize eder.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+      )
     }
   }
 }

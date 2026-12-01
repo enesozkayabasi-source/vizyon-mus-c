@@ -3,6 +3,7 @@ package com.example
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -46,6 +47,7 @@ import com.example.ui.components.StoryViewerOverlay
 import com.example.ui.components.VaultUnlockDialog
 import com.example.ui.theme.VizyonMusicTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -309,6 +311,9 @@ class NotificationAndStoryOverlayRobolectricTest {
     }
 
     composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_thread_card_u_peer_1").performTouchInput { swipeLeft() }
+    composeTestRule.mainClock.advanceTimeBy(350L)
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("delete_chat_btn_u_peer_1").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("confirm_delete_chat_dialog").assertIsDisplayed()
@@ -429,6 +434,8 @@ class NotificationAndStoryOverlayRobolectricTest {
     composeTestRule.mainClock.advanceTimeBy(350L)
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("notif_group_header_TODAY").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("notif_inbox_lazy_list")
+      .performScrollToNode(hasTestTag("notif_group_header_YESTERDAY"))
     composeTestRule.onNodeWithTag("notif_group_header_YESTERDAY").assertIsDisplayed()
     composeTestRule.onNodeWithTag("notif_inbox_lazy_list")
       .performScrollToNode(hasTestTag("notif_group_header_OLDER"))
@@ -1070,55 +1077,42 @@ class NotificationAndStoryOverlayRobolectricTest {
   }
 
   @Test
-  fun profileAboutPrivacySubScreen_prioritizesPrivacyAndBlockingAboveInfoAndTriggersFcmButtons() {
-    var refreshFcmCalled = false
-    var sendTestNotifCalled = false
-    val blocked =
-      listOf(
-        com.example.model.BlockedUser(
-          id = "u_blk_1",
-          blockedUserId = "u_blk_1",
-          displayName = "Engelli Kullanıcı",
-          handle = "@engelli"
-        )
-      )
+  fun profileAboutPrivacySubScreen_showsStreamlinedPrivacyAndInstantNotificationsOnly() {
+    var toggledNotifs: Boolean? = null
 
     composeTestRule.setContent {
       VizyonMusicTheme {
         com.example.ui.screens.ProfileAboutPrivacySubScreen(
-          appearance = com.example.model.AppAppearanceConfig(backgroundNotifServiceEnabled = true),
-          unreadNotificationCount = 0,
+          appearance = com.example.model.AppAppearanceConfig(notificationsEnabled = true),
+          unreadNotificationCount = 3,
           bridgeStatus = null,
-          blockedUsers = blocked,
+          blockedUsers = emptyList(),
           firebaseUid = "uid_privacy_test",
           onBack = {},
           onChatPrivacyChange = {},
           onRequireFollowApprovalToggle = {},
-          onNotificationsToggle = {},
+          onNotificationsToggle = { toggledNotifs = it },
           onBackgroundNotifServiceToggle = {},
           onOpenNotifications = {},
           onUnblockUser = {},
           onOpenDataSafety = {},
-          onRefreshFcmToken = { refreshFcmCalled = true },
-          onSendTestNotification = { sendTestNotifCalled = true },
+          onRefreshFcmToken = {},
+          onSendTestNotification = {},
           onNotifyMessage = {}
         )
       }
     }
 
     composeTestRule.waitForIdle()
-    // Top section cards must be visible before info cards
     composeTestRule.onNodeWithTag("about_chat_privacy_card").assertIsDisplayed()
     composeTestRule.onNodeWithTag("profile_follow_approval_switch").assertIsDisplayed()
     composeTestRule.onNodeWithTag("profile_about_privacy_subscreen")
-      .performScrollToNode(hasTestTag("refresh_fcm_token_btn"))
-    composeTestRule.onNodeWithTag("refresh_fcm_token_btn").performClick()
-    composeTestRule.onNodeWithTag("send_local_test_notif_btn").performClick()
-    composeTestRule.onNodeWithTag("profile_about_privacy_subscreen")
-      .performScrollToNode(hasTestTag("blocked_users_management_card"))
-    composeTestRule.onNodeWithTag("blocked_users_management_card").assertIsDisplayed()
-    assertTrue(refreshFcmCalled)
-    assertTrue(sendTestNotifCalled)
+      .performScrollToNode(hasTestTag("notifications_permission_switch"))
+    composeTestRule.onNodeWithTag("notifications_permission_switch").assertIsDisplayed().performClick()
+    assertEquals(false, toggledNotifs)
+    assertEquals(0, composeTestRule.onAllNodes(hasTestTag("profile_bg_notif_card")).fetchSemanticsNodes().size)
+    assertEquals(0, composeTestRule.onAllNodes(hasTestTag("blocked_users_management_card")).fetchSemanticsNodes().size)
+    assertEquals(0, composeTestRule.onAllNodes(hasTestTag("notifications_open_inbox_btn")).fetchSemanticsNodes().size)
   }
 
   @Test
@@ -1143,7 +1137,7 @@ class NotificationAndStoryOverlayRobolectricTest {
           onNotificationsToggle = {},
           onPickProfilePhoto = {},
           onOpenNotifications = {},
-          onSaveProfile = { _, _, _, _ -> },
+          onSaveProfile = { _, _, _, _, _ -> },
           onDeleteAccount = { _, _, _ -> },
           onNotifyMessage = {},
           onSignedOut = {}
@@ -1274,5 +1268,620 @@ class NotificationAndStoryOverlayRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("chat_blocked_by_peer_panel").assertIsDisplayed()
     composeTestRule.onNodeWithText("Bu kişi tarafından engellendiniz").assertIsDisplayed()
+  }
+
+  @Test
+  fun profileEditSubScreen_publicAndPrivateAccountToggleSavesSelection() {
+    var savedReqApproval: Boolean? = null
+
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        com.example.ui.screens.ProfileEditSubScreen(
+          userPhotoUrl = "",
+          initialDisplayName = "Ece",
+          initialHandle = "@ece",
+          initialBio = "Pop",
+          initialShareActivity = true,
+          initialRequireFollowApproval = false,
+          onBack = {},
+          onPickProfilePhoto = {},
+          onShareActivityToggle = {},
+          onSaveProfile = { _, _, _, _, req -> savedReqApproval = req }
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("profile_edit_subscreen")
+      .performScrollToNode(hasTestTag("profile_account_private_btn"))
+    composeTestRule.onNodeWithTag("profile_account_private_btn").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithTag("profile_edit_subscreen")
+      .performScrollToNode(hasTestTag("save_profile_btn"))
+    composeTestRule.onNodeWithTag("save_profile_btn").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(true, savedReqApproval)
+  }
+
+  @Test
+  fun followConnectionsModalSheet_ownCommunityShowsThirdBlockedTabAndUnblocks() {
+    var unblockedId: String? = null
+    val blocked =
+      listOf(
+        com.example.model.BlockedUser(
+          id = "u_blk_99",
+          blockedUserId = "u_blk_99",
+          displayName = "Engelli Hesap",
+          handle = "@engelli99"
+        )
+      )
+
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        com.example.ui.components.FollowConnectionsModalSheet(
+          title = "Ali • Topluluğum",
+          followersState = UiState.Success(emptyList()),
+          followingState = UiState.Success(emptyList()),
+          currentUserId = "u_me",
+          myFollowingIds = emptySet(),
+          onDismiss = {},
+          onOpenProfileById = {},
+          onOpenChatById = {},
+          blockedUsers = blocked,
+          isOwnCommunity = true,
+          onUnblockUser = { unblockedId = it }
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("follow_modal_tab_0").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("follow_modal_tab_1").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("follow_modal_tab_2").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("community_blocked_users_list").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("community_unblock_btn_u_blk_99").performClick()
+    assertEquals("u_blk_99", unblockedId)
+  }
+
+  @Test
+  fun directChatThreadSheet_embeddedMode_opensProfileChatSettingsAndShowsReadReceipts() {
+    var openedProfile = false
+    var selectedBg: com.example.model.ChatBackgroundTheme? = null
+    var selectedBubble: com.example.model.ChatBubbleStyle? = null
+    val peer =
+      PublicProfile(
+        id = "u_peer_read",
+        userId = "u_peer_read",
+        displayName = "Zeynep Kaya",
+        handle = "@zeynep"
+      )
+    val msgs =
+      listOf(
+        DirectChatMessage(
+          id = "msg_seen_1",
+          chatId = "u_me__u_peer_read",
+          senderId = "u_me",
+          senderName = "Ben",
+          text = "Görüldü testi",
+          createdAt = Timestamp(java.util.Date(10_000L))
+        ),
+        DirectChatMessage(
+          id = "msg_sent_2",
+          chatId = "u_me__u_peer_read",
+          senderId = "u_me",
+          senderName = "Ben",
+          text = "Henüz görülmedi",
+          createdAt = Timestamp(java.util.Date(20_000L))
+        )
+      )
+    val thread =
+      DirectChatThread(
+        id = "u_me__u_peer_read",
+        chatId = "u_me__u_peer_read",
+        participantIds = listOf("u_me", "u_peer_read"),
+        lastReadAtBy = mapOf("u_peer_read" to 15_000L)
+      )
+
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        DirectChatThreadSheet(
+          peer = peer,
+          currentUserId = "u_me",
+          isFollowerOrFollowing = true,
+          messagesState = UiState.Success(msgs),
+          currentTrack = null,
+          candidateTracks = emptyList(),
+          onDismiss = {},
+          onSendMessage = { _, _ -> },
+          onPlayTrack = {},
+          embeddedInWindow = true,
+          chatThread = thread,
+          onOpenPeerProfile = { openedProfile = true },
+          onSelectChatBackground = { selectedBg = it },
+          onSelectChatBubbleStyle = { selectedBubble = it }
+        )
+      }
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(400L)
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("msg_read_receipt_seen_msg_seen_1", useUnmergedTree = true).assertExists()
+    composeTestRule.onNodeWithTag("msg_read_receipt_sent_msg_sent_2", useUnmergedTree = true).assertExists()
+
+    composeTestRule.onNodeWithTag("chat_header_profile_btn").performClick()
+    assertTrue(openedProfile)
+
+    composeTestRule.onNodeWithTag("chat_settings_btn").assertIsDisplayed().performClick()
+    composeTestRule.mainClock.advanceTimeBy(300L)
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_settings_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("chat_bg_theme_AMOLED_STARS").performClick()
+    composeTestRule.onNodeWithTag("chat_bubble_style_STUDIO_GRADIENT").performClick()
+    assertEquals(com.example.model.ChatBackgroundTheme.AMOLED_STARS, selectedBg)
+    assertEquals(com.example.model.ChatBubbleStyle.STUDIO_GRADIENT, selectedBubble)
+
+    composeTestRule.onNodeWithTag("chat_report_user_btn").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("chat_block_user_btn").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("delete_active_chat_btn").performScrollTo().assertIsDisplayed()
+  }
+
+  @Test
+  fun vizyonNotificationHelper_messageNotification_attachesStudioActionsAndSubtext() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    org.robolectric.Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+    nm.cancelAll()
+    com.example.notifications.VizyonNotificationHelper.clearAllHistory()
+
+    val notif =
+      UserNotification(
+        id = "notif_shade_studio_1",
+        recipientId = "u_me",
+        senderId = "u_selim",
+        senderName = "Selim Kaya",
+        senderHandle = "@selim",
+        type = NotificationType.MESSAGE.name,
+        message = "Bu şarkıya bayılacaksın!",
+        createdAt = Timestamp(java.util.Date(50_000L))
+      )
+    com.example.notifications.VizyonNotificationHelper.postSocialNotificationSync(context, notif)
+
+    val posted = org.robolectric.Shadows.shadowOf(nm).allNotifications
+    assertEquals(1, posted.size)
+    val postedNotif = posted.first()
+    assertTrue(postedNotif.actions != null && postedNotif.actions.size >= 2)
+    val titles = postedNotif.actions.map { it.title.toString() }
+    assertTrue(titles.any { it.contains("Yanıtla") })
+    assertTrue(titles.any { it.contains("Okundu") })
+    val subText = postedNotif.extras.getCharSequence(android.app.Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+    assertTrue(subText.contains("Vizyon Stüdyo"))
+  }
+
+  @Test
+  fun vizyonNotificationHelper_mergedHistoryJsonPreservesIsMeFlag() {
+    val lines =
+      listOf(
+        com.example.notifications.VizyonNotificationHelper.MessagingHistoryEntry(
+          senderName = "Ece",
+          body = "Merhaba!",
+          timestampMs = 100L,
+          isMe = false
+        ),
+        com.example.notifications.VizyonNotificationHelper.MessagingHistoryEntry(
+          senderName = "Sen",
+          body = "Selam!",
+          timestampMs = 200L,
+          isMe = true
+        )
+      )
+    val encoded = com.example.notifications.VizyonNotificationHelper.encodeHistoryJson(lines)
+    val decoded = com.example.notifications.VizyonNotificationHelper.decodeHistoryJson(encoded)
+    assertEquals(2, decoded.size)
+    assertFalse(decoded[0].isMe)
+    assertTrue(decoded[1].isMe)
+    assertEquals("Selam!", decoded[1].body)
+  }
+
+  @Test
+  @Config(sdk = [36], qualifiers = "w411dp-h420dp")
+  fun directChatThreadSheet_embeddedMode_compactImeHeight_keepsHeaderInputAndSendButtonVisible() {
+    var sentMessage: String? = null
+    val peer =
+      PublicProfile(
+        id = "u_peer_ime",
+        userId = "u_peer_ime",
+        displayName = "Deniz Keyboard Test",
+        handle = "@denizime"
+      )
+    val msgs =
+      (1..12).map { idx ->
+        DirectChatMessage(
+          id = "ime_msg_$idx",
+          chatId = "u_me__u_peer_ime",
+          senderId = if (idx % 2 == 0) "u_me" else "u_peer_ime",
+          senderName = if (idx % 2 == 0) "Ben" else "Deniz Keyboard Test",
+          text = "Uzun mesaj satırı #$idx"
+        )
+      }
+
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        DirectChatThreadSheet(
+          peer = peer,
+          currentUserId = "u_me",
+          isFollowerOrFollowing = true,
+          messagesState = UiState.Success(msgs),
+          currentTrack = null,
+          candidateTracks = emptyList(),
+          onDismiss = {},
+          onSendMessage = { txt, _ -> sentMessage = txt },
+          onPlayTrack = {},
+          embeddedInWindow = true
+        )
+      }
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(450L)
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("chat_header_profile_btn").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("direct_chat_input").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("direct_chat_send_btn").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("direct_chat_input").performTextInput("Klavye acikken mesaj")
+    composeTestRule.onNodeWithTag("direct_chat_send_btn").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("Klavye acikken mesaj", sentMessage)
+  }
+
+  @Test
+  fun fcmWorkerWakeHelper_ignoresBlankAndPlaceholderUrlsSafely() {
+    com.example.notifications.FcmWorkerWakeHelper.pingWakeAsync("")
+    com.example.notifications.FcmWorkerWakeHelper.pingWakeAsync("   ")
+    com.example.notifications.FcmWorkerWakeHelper.pingWakeAsync("MY_FCM_WORKER_WAKE_URL")
+    com.example.notifications.FcmWorkerWakeHelper.pingWakeAsync("ftp://not-http.example.com")
+    assertTrue(true)
+  }
+
+  @Test
+  fun notificationInboxSheet_showsReadStatusBadgeMarkReadAndReplyButtons() {
+    var markedAllRead = false
+    var singleMarkedId: String? = null
+    var repliedId: String? = null
+    val items =
+      listOf(
+        UserNotification(
+          id = "n_unread_dm",
+          senderId = "u_selin",
+          senderName = "Selin Ak",
+          type = NotificationType.MESSAGE.name,
+          message = "Yeni şarkıyı dinledin mi?",
+          read = false
+        ),
+        UserNotification(
+          id = "n_read_dm",
+          senderId = "u_emre",
+          senderName = "Emre Can",
+          type = NotificationType.MESSAGE.name,
+          message = "Görüşürüz!",
+          read = true
+        )
+      )
+
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        NotificationInboxSheet(
+          notificationsState = UiState.Success(items),
+          onDismiss = {},
+          onNotificationClick = {},
+          onMarkAllRead = { markedAllRead = true },
+          onMarkNotificationRead = { singleMarkedId = it.id },
+          onReplyNotification = { repliedId = it.id },
+          onPermissionResultMessage = {}
+        )
+      }
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(350L)
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("header_mark_all_read_btn").assertIsDisplayed().performClick()
+    assertTrue(markedAllRead)
+
+    composeTestRule.onNodeWithTag("notification_read_status_n_unread_dm", useUnmergedTree = true).assertExists()
+    composeTestRule.onNodeWithTag("notification_read_status_n_read_dm", useUnmergedTree = true).assertExists()
+    composeTestRule.onNodeWithTag("notification_mark_read_btn_n_unread_dm").assertIsDisplayed().performClick()
+    assertEquals("n_unread_dm", singleMarkedId)
+
+    composeTestRule.onNodeWithTag("notification_reply_btn_n_unread_dm").assertIsDisplayed().performClick()
+    assertEquals("n_unread_dm", repliedId)
+  }
+
+  @Test
+  fun vizyonNotificationHelper_localTestNotification_includesReplyAndMarkReadActions() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    org.robolectric.Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+    nm.cancelAll()
+    com.example.notifications.VizyonNotificationHelper.clearAllHistory()
+
+    val probe =
+      UserNotification(
+        id = "local_test_probe_1",
+        recipientId = "u_me",
+        senderId = "vizyon_channel_probe",
+        senderName = "Vizyon Bildirim Testi",
+        type = NotificationType.MESSAGE.name,
+        message = "Test bildirimi"
+      )
+    com.example.notifications.VizyonNotificationHelper.postSocialNotificationSync(context, probe)
+
+    val posted = org.robolectric.Shadows.shadowOf(nm).allNotifications
+    assertEquals(1, posted.size)
+    val titles = posted.first().actions?.map { it.title.toString() }.orEmpty()
+    assertTrue(titles.any { it.contains("Yanıtla") })
+    assertTrue(titles.any { it.contains("Okundu") })
+  }
+
+  @Test
+  fun notificationInboxSheet_groupsSameSenderMessagesAndTriggersReply() {
+    val nowMs = System.currentTimeMillis()
+    var repliedNotifId = ""
+    val batchMarkedIds = mutableListOf<String>()
+
+    val items =
+      listOf(
+        UserNotification(
+          id = "n_grp_2",
+          senderId = "u_kerem",
+          senderName = "Kerem Demir",
+          type = NotificationType.MESSAGE.name,
+          message = "Nasılsın?",
+          read = false,
+          createdAt = Timestamp(java.util.Date(nowMs - 5_000L))
+        ),
+        UserNotification(
+          id = "n_grp_1",
+          senderId = "u_kerem",
+          senderName = "Kerem Demir",
+          type = NotificationType.MESSAGE.name,
+          message = "Selam kanka!",
+          read = false,
+          createdAt = Timestamp(java.util.Date(nowMs - 30_000L))
+        )
+      )
+
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        NotificationInboxSheet(
+          notificationsState = UiState.Success(items),
+          onDismiss = {},
+          onNotificationClick = { repliedNotifId = it.id },
+          onMarkAllRead = {},
+          onMarkNotificationsRead = { list -> batchMarkedIds.addAll(list.map { it.id }) },
+          onReplyNotification = { repliedNotifId = it.id },
+          onPermissionResultMessage = {}
+        )
+      }
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(350L)
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("notification_item_n_grp_2").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("notification_item_n_grp_1").assertIsDisplayed()
+    assertEquals(0, composeTestRule.onAllNodesWithTag("notification_message_stack_n_grp_2", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+    composeTestRule.onNodeWithTag("notification_reply_btn_n_grp_2").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals("n_grp_2", repliedNotifId)
+
+    composeTestRule.onNodeWithTag("notification_mark_read_btn_n_grp_2").performClick()
+    assertEquals(listOf("n_grp_2"), batchMarkedIds)
+  }
+
+  @Test
+  fun fcmWorkerWakeHelper_normalizesAndResolvesRuntimeCustomUrl() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    com.example.notifications.NotificationDispatchGuard.setCustomFcmWorkerWakeUrl(context, "")
+    assertEquals(
+      "https://vizyon-worker.onrender.com",
+      com.example.notifications.FcmWorkerWakeHelper.normalizeBaseUrl("vizyon-worker.onrender.com/wake")
+    )
+    assertEquals("", com.example.notifications.FcmWorkerWakeHelper.normalizeBaseUrl("MY_FCM_WORKER_WAKE_URL"))
+
+    com.example.notifications.NotificationDispatchGuard.setCustomFcmWorkerWakeUrl(
+      context,
+      "https://vizyon-custom.onrender.com/health"
+    )
+    assertEquals(
+      "https://vizyon-custom.onrender.com",
+      com.example.notifications.FcmWorkerWakeHelper.resolveConfiguredBaseUrl(context)
+    )
+    com.example.notifications.NotificationDispatchGuard.setCustomFcmWorkerWakeUrl(context, "")
+  }
+
+  @Test
+  fun vizyonChatHideHelper_hidesForCurrentUserAndAutoUnhidesOnNewMessage() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    val myUid = "user_me_123"
+    val peerUid = "user_peer_456"
+    val otherUid = "user_other_789"
+
+    val hideTime = 1_000_000L
+    com.example.util.VizyonChatHideHelper.hideChatThread(context, myUid, peerUid, hideTime)
+
+    // Hidden for myUid
+    assertTrue(com.example.util.VizyonChatHideHelper.isChatHidden(context, myUid, peerUid))
+    // Not hidden for otherUid (keeps conversation intact on peer's device)
+    assertFalse(com.example.util.VizyonChatHideHelper.isChatHidden(context, otherUid, peerUid))
+
+    // Old message before hide time is considered hidden
+    assertTrue(com.example.util.VizyonChatHideHelper.isMessageHidden(context, myUid, "msg_old", peerUid, hideTime - 100L))
+
+    // New message after hide time automatically unhides the chat
+    assertFalse(com.example.util.VizyonChatHideHelper.isChatHidden(context, myUid, peerUid, hideTime + 500L))
+    // And message after hide time is NOT hidden
+    assertFalse(com.example.util.VizyonChatHideHelper.isMessageHidden(context, myUid, "msg_new", peerUid, hideTime + 500L))
+
+    // Test explicit single message hide
+    com.example.util.VizyonChatHideHelper.hideMessage(context, myUid, "msg_single_delete")
+    assertTrue(com.example.util.VizyonChatHideHelper.isMessageHidden(context, myUid, "msg_single_delete"))
+    assertFalse(com.example.util.VizyonChatHideHelper.isMessageHidden(context, otherUid, "msg_single_delete"))
+  }
+
+  @Test
+  fun deleteChatDialog_showsBendenSilAndKeepsPeerIntact() {
+    var confirmed = false
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        DirectChatsListSection(
+          chatsState = UiState.Success(
+            listOf(
+              DirectChatThread(
+                id = "thread_test_1",
+                chatId = "thread_test_1",
+                participantIds = listOf("me", "peer_ali"),
+                participantNames = mapOf("peer_ali" to "Ali"),
+                lastMessageText = "Selam!"
+              )
+            )
+          ),
+          currentUserId = "me",
+          publicListeners = emptyList(),
+          onOpenChatThread = {},
+          onOpenListenersTab = {},
+          onDeleteChatThread = { confirmed = true }
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_thread_card_peer_ali").performTouchInput { swipeLeft() }
+    composeTestRule.mainClock.advanceTimeBy(350L)
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("delete_chat_btn_peer_ali").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("confirm_delete_chat_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Sohbeti Benden Sil").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("confirm_delete_chat_btn").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
+    assertTrue(confirmed)
+  }
+
+  @Test
+  fun vizyonNotificationHelper_messageNotification_setsShortcutIdAndRemoteInputActions() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    org.robolectric.Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+    nm.cancelAll()
+    com.example.notifications.VizyonNotificationHelper.clearAllHistory()
+
+    val notif =
+      UserNotification(
+        id = "notif_conv_1",
+        recipientId = "u_me",
+        senderId = "u_ece_conv",
+        senderName = "Ece Akın",
+        type = NotificationType.MESSAGE.name,
+        message = "Selam, yeni parça efsane!",
+        targetType = "CHAT",
+        targetId = "u_ece_conv",
+        createdAt = Timestamp(java.util.Date(90_000L))
+      )
+    val postedOk = com.example.notifications.VizyonNotificationHelper.postFcmNotificationFast(context, notif)
+    assertTrue(postedOk)
+
+    val posted = org.robolectric.Shadows.shadowOf(nm).allNotifications
+    assertEquals(1, posted.size)
+    val sysNotif = posted.first()
+    assertEquals("vizyon_chat_u_ece_conv", sysNotif.shortcutId)
+    val actions = sysNotif.actions?.toList().orEmpty()
+    assertTrue(actions.size >= 2)
+    val replyAction = actions.firstOrNull { it.title.toString().contains("Yanıtla") }
+    assertTrue(replyAction != null && replyAction.remoteInputs?.isNotEmpty() == true)
+    assertTrue(actions.any { it.title.toString() == "Okundu İşaretle" })
+  }
+
+  @Test
+  fun inAppNotificationBubble_showsMarkReadAndInlineReplyComposer() {
+    var markedId = ""
+    var sentReply = ""
+    var dismissed = false
+    val incoming =
+      UserNotification(
+        id = "notif_bubble_action_1",
+        senderId = "u_deniz",
+        senderName = "Deniz Kaya",
+        type = NotificationType.MESSAGE.name,
+        message = "Müzik dinliyor musun?",
+        targetType = "CHAT",
+        targetId = "u_deniz"
+      )
+
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        InAppNotificationBubble(
+          notification = incoming,
+          onOpen = {},
+          onDismiss = { dismissed = true },
+          onMarkRead = { markedId = it.id },
+          onSendInlineReply = { _, txt ->
+            sentReply = txt
+            Result.success(Unit)
+          }
+        )
+      }
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(300L)
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("in_app_notification_reply_btn", useUnmergedTree = true).assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("in_app_notification_reply_input", useUnmergedTree = true).assertIsDisplayed().performTextInput("Evet, harika!")
+    composeTestRule.onNodeWithTag("in_app_notification_reply_send_btn", useUnmergedTree = true).performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals("Evet, harika!", sentReply)
+    assertTrue(dismissed)
+  }
+
+  @Test
+  fun inAppNotificationBubble_markReadButtonTriggersReadAndDismiss() {
+    var markedId = ""
+    var dismissed = false
+    val incoming =
+      UserNotification(
+        id = "notif_bubble_action_2",
+        senderId = "u_deniz",
+        senderName = "Deniz Kaya",
+        type = NotificationType.MESSAGE.name,
+        message = "Müzik dinliyor musun?",
+        targetType = "CHAT",
+        targetId = "u_deniz"
+      )
+
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        InAppNotificationBubble(
+          notification = incoming,
+          onOpen = {},
+          onDismiss = { dismissed = true },
+          onMarkRead = { markedId = it.id },
+          onSendInlineReply = { _, _ -> Result.success(Unit) }
+        )
+      }
+    }
+    composeTestRule.mainClock.advanceTimeBy(300L)
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("in_app_notification_mark_read_btn", useUnmergedTree = true).assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals("notif_bubble_action_2", markedId)
+    assertTrue(dismissed)
   }
 }

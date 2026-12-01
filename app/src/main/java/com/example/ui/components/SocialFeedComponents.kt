@@ -75,7 +75,9 @@ import com.example.model.MusicTrack
 import com.example.model.PublicProfile
 import com.example.model.StoryCardTheme
 import com.example.model.TrackSource
+import com.example.model.UserStoryGroup
 import com.example.model.formatRelativeTimeTr
+import com.example.model.groupStoriesByUser
 
 enum class SocialFeedTab(val title: String) {
   ALL("Akış"),
@@ -167,11 +169,14 @@ fun SocialSegmentedTabs(
 fun SocialStoriesStrip(
   stories: List<MusicStoryItem> = emptyList(),
   onCreateStoryClick: () -> Unit = {},
-  onStoryClick: (MusicStoryItem) -> Unit = {}
+  onStoryClick: (MusicStoryItem) -> Unit = {},
+  onStoryGroupClick: ((UserStoryGroup) -> Unit)? = null
 ) {
+  val storyGroups = remember(stories) { groupStoriesByUser(stories) }
+
   LazyRow(
     horizontalArrangement = Arrangement.spacedBy(14.dp),
-    contentPadding = PaddingValues(vertical = 2.dp),
+    contentPadding = PaddingValues(vertical = 4.dp),
     modifier = Modifier.fillMaxWidth().testTag("feed_stories_strip")
   ) {
 
@@ -182,9 +187,9 @@ fun SocialStoriesStrip(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier =
-          Modifier.width(76.dp)
+          Modifier.width(92.dp)
             .scale(scale)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(
               interactionSource = interactionSource,
               indication = null,
@@ -196,7 +201,7 @@ fun SocialStoriesStrip(
         Box(
           contentAlignment = Alignment.Center,
           modifier =
-            Modifier.size(66.dp)
+            Modifier.size(76.dp)
               .clip(CircleShape)
               .background(
                 Brush.linearGradient(
@@ -222,7 +227,7 @@ fun SocialStoriesStrip(
             imageVector = Icons.Rounded.Add,
             contentDescription = "Hikaye Kartı Oluştur",
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(28.dp)
+            modifier = Modifier.size(30.dp)
           )
         }
         Text(
@@ -243,34 +248,51 @@ fun SocialStoriesStrip(
       }
     }
 
-    items(stories, key = { "st_${it.id}" }) { story ->
-      val theme = StoryCardTheme.fromRaw(story.cardTheme)
+    items(storyGroups, key = { "st_user_${it.userId}" }) { group ->
+      val latestStory = group.latestStory
+      val theme = StoryCardTheme.fromRaw(latestStory.cardTheme)
       val themeAccent = Color(theme.accentColorHex)
       val interactionSource = remember { MutableInteractionSource() }
       val scale = rememberPressScale(interactionSource)
+      val multiCount = group.stories.size
       Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier =
-          Modifier.width(76.dp)
+          Modifier.width(92.dp)
             .scale(scale)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(
               interactionSource = interactionSource,
               indication = null,
-              onClick = { onStoryClick(story) }
+              onClick = {
+                if (onStoryGroupClick != null) {
+                  onStoryGroupClick(group)
+                } else {
+                  onStoryClick(latestStory)
+                }
+              }
             )
             .padding(vertical = 4.dp)
-            .testTag("story_item_${story.id}")
+            .testTag("story_item_${latestStory.id}")
       ) {
         Box(contentAlignment = Alignment.BottomCenter) {
           Box(
             contentAlignment = Alignment.Center,
             modifier =
-              Modifier.size(66.dp)
+              Modifier.size(76.dp)
+                .then(
+                  if (multiCount > 1) {
+                    Modifier.border(
+                      width = 1.5.dp,
+                      color = themeAccent.copy(alpha = 0.42f),
+                      shape = CircleShape
+                    ).padding(3.dp)
+                  } else Modifier
+                )
                 .clip(CircleShape)
                 .border(
-                  width = 2.5.dp,
+                  width = 2.6.dp,
                   brush = Brush.sweepGradient(
                     listOf(themeAccent, Color(theme.endColorHex), themeAccent)
                   ),
@@ -279,9 +301,9 @@ fun SocialStoriesStrip(
                 .padding(4.dp)
           ) {
             StudioAvatar(
-              photoUrlOrPath = story.userAvatarUrl,
-              contentDescription = story.userName,
-              size = 54.dp
+              photoUrlOrPath = group.userAvatarUrl,
+              contentDescription = group.userName,
+              size = 62.dp
             )
           }
           Box(
@@ -290,10 +312,11 @@ fun SocialStoriesStrip(
               Modifier.clip(RoundedCornerShape(999.dp))
                 .background(themeAccent)
                 .border(1.5.dp, MaterialTheme.colorScheme.background, RoundedCornerShape(999.dp))
-                .padding(horizontal = 6.dp, vertical = 1.dp)
+                .padding(horizontal = 7.dp, vertical = 1.5.dp)
+                .testTag("story_group_badge_${group.userId}")
           ) {
             Text(
-              text = "HİKAYE",
+              text = if (multiCount > 1) "HİKAYE • $multiCount" else "HİKAYE",
               style = MaterialTheme.typography.labelSmall,
               color = Color.White,
               fontWeight = FontWeight.Bold
@@ -301,14 +324,14 @@ fun SocialStoriesStrip(
           }
         }
         Text(
-          text = story.userName.ifBlank { "Dinleyici" },
+          text = group.userName.ifBlank { "Dinleyici" },
           style = MaterialTheme.typography.labelMedium,
           fontWeight = FontWeight.SemiBold,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
         Text(
-          text = story.trackTitle,
+          text = latestStory.trackTitle,
           style = MaterialTheme.typography.labelSmall,
           color = themeAccent,
           maxLines = 1,

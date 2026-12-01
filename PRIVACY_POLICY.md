@@ -1,7 +1,7 @@
 # Privacy Policy — Vizyon Music
 
-**Effective Date:** November 23, 2026  
-**Application ID:** `com.vizyon.music`
+**Effective Date:** November 28, 2026  
+**Application ID:** `com.vizyon.music` (`2.7.0` / `versionCode` 3)
 
 Vizyon Music ("we", "our", "the App") respects your privacy and is designed with data minimization, on-device storage options, and transparent user control.
 
@@ -23,8 +23,9 @@ Vizyon Music ("we", "our", "the App") respects your privacy and is designed with
 - You can submit user/content safety reports (`USER`, `POST`, `STORY`). Report records contain the reporter UID, reported target, category, and optional note for moderation review.
 
 ### 1.4 Real-Time Notifications & Push Delivery (FCM)
-- With `POST_NOTIFICATIONS` permission and notifications enabled, Vizyon Music delivers alerts immediately via Cloud Firestore snapshot listeners while the app is open, and via **Firebase Cloud Messaging (FCM)** (`VizyonFirebaseMessagingService`) when the app is in the background or closed.
-- When **Anlık Push Bildirimleri (FCM)** is enabled for a signed-in user, the app stores your device FCM registration token (`fcmToken`) in your private Firestore profile. Toggling push off, signing out, or deleting your account removes this token. Vizyon Music does not run persistent foreground background services or boot receivers.
+- With `POST_NOTIFICATIONS` permission and notifications enabled, Vizyon Music delivers alerts immediately via Cloud Firestore snapshot listeners while the app is open, and via high-priority **Data-Only Firebase Cloud Messaging (FCM)** (`VizyonFirebaseMessagingService`) when the app is in the background or closed.
+- Notification shade inline **Yanıtla** replies and **Okundu İşaretle** actions (`VizyonNotificationActionReceiver`) are sent only upon direct user interaction and update your authenticated thread/read state in Firestore.
+- When **Anlık Bildirimler** is enabled for a signed-in user, the app stores your device FCM registration token (`fcmToken`) in your private Firestore profile. If configured, a non-PII `/wake` HTTP ping wakes the notification worker without transmitting user or message data. Toggling notifications off, signing out, or deleting your account removes this token. Vizyon Music does not run persistent foreground background services or boot receivers.
 
 ---
 
@@ -59,4 +60,4 @@ Vizyon Music is intended for users aged **13 and older** (`13+` onboarding age v
 ---
 
 ## 6. Contact
-For privacy questions or repository inquiries, please open an issue in the project's GitHub repository.
+For privacy questions, data-deletion requests, or repository inquiries, please email `enesozkayabasi@gmail.com` or open an issue in the project's GitHub repository.

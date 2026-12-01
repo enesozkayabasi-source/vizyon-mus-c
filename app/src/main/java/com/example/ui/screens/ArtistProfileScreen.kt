@@ -84,7 +84,8 @@ fun ArtistProfileScreen(
   onOpenPlaylistPicker: (MusicTrack) -> Unit,
   onShareTrack: (MusicTrack) -> Unit,
   onPostFanMessage: (String, String, FanPostTag) -> Unit,
-  onCheerFanPost: (String, ArtistFanPost) -> Unit
+  onCheerFanPost: (String, ArtistFanPost) -> Unit,
+  bottomOverlayContent: (@Composable () -> Unit)? = null
 ) {
   BackHandler(onBack = onBack)
 
@@ -94,32 +95,36 @@ fun ArtistProfileScreen(
   Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
     Box(modifier = Modifier.fillMaxSize()) {
       AnimatedWaveformBackdrop(currentStep = 2, selectedGenreCount = 3)
-      when (artistDetailState) {
-        is UiState.Loading -> {
-          Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-            CircularProgressIndicator()
-          }
-        }
-        is UiState.Error -> {
-          Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.fillMaxSize().padding(24.dp)
-          ) {
-            Text(artistDetailState.message, color = MaterialTheme.colorScheme.error)
-            Spacer(modifier = Modifier.height(12.dp))
-            StudioGlassButton(text = "Geri Dön", onClick = onBack)
-          }
-        }
-        is UiState.Success -> {
-          val artist = artistDetailState.data.artist
-          val topTracks = artistDetailState.data.topTracks
+      Column(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+          when (artistDetailState) {
+            is UiState.Loading -> {
+              Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                CircularProgressIndicator()
+              }
+            }
+            is UiState.Error -> {
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxSize().padding(24.dp)
+              ) {
+                Text(artistDetailState.message, color = MaterialTheme.colorScheme.error)
+                Spacer(modifier = Modifier.height(12.dp))
+                StudioGlassButton(text = "Geri Dön", onClick = onBack)
+              }
+            }
+            is UiState.Success -> {
+              val artist = artistDetailState.data.artist
+              val topTracks = artistDetailState.data.topTracks
 
-          LazyColumn(
-            contentPadding = PaddingValues(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxSize().navigationBarsPadding()
-          ) {
+              LazyColumn(
+                contentPadding = PaddingValues(bottom = if (bottomOverlayContent != null) 16.dp else 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier =
+                  Modifier.fillMaxSize()
+                    .then(if (bottomOverlayContent == null) Modifier.navigationBarsPadding() else Modifier)
+              ) {
             item {
               Box(modifier = Modifier.fillMaxWidth().height(290.dp)) {
                 Image(
@@ -364,6 +369,19 @@ fun ArtistProfileScreen(
                 }
               }
             }
+          }
+        }
+          }
+        }
+        if (bottomOverlayContent != null) {
+          Box(
+            modifier =
+              Modifier.fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 4.dp)
+                .testTag("artist_profile_mini_player_slot")
+          ) {
+            bottomOverlayContent()
           }
         }
       }

@@ -17,6 +17,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -66,7 +67,10 @@ fun attemptAutoSignIn(
       } else {
         onUnauthenticated()
       }
-    } catch (_: Exception) {
+    } catch (e: CancellationException) {
+      throw e
+    } catch (t: Throwable) {
+      Log.w(AUTH_TAG, "Auto sign-in skipped or unavailable: ${t.message}")
       onUnauthenticated()
     }
   }
@@ -104,12 +108,14 @@ fun onGoogleSignInClicked(
       } else {
         onAuthError("Beklenmeyen kimlik doğrulama türü.")
       }
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: GetCredentialCancellationException) {
       Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
       onAuthCancelled()
-    } catch (e: Exception) {
-      Log.e(AUTH_TAG, "Google Sign-In failed", e)
-      onAuthError(e.localizedMessage ?: "Giriş başarısız oldu.")
+    } catch (t: Throwable) {
+      Log.e(AUTH_TAG, "Google Sign-In failed", t)
+      onAuthError(t.localizedMessage ?: "Giriş başarısız oldu.")
     }
   }
 }
@@ -160,12 +166,14 @@ fun reauthenticateWithGoogle(
       } else {
         onReauthError("Beklenmeyen kimlik doğrulama türü.")
       }
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: GetCredentialCancellationException) {
       Log.w(AUTH_TAG, "Google re-auth cancelled: ${e.message}", e)
       onReauthCancelled()
-    } catch (e: Exception) {
-      Log.e(AUTH_TAG, "Google re-auth failed", e)
-      onReauthError(e.localizedMessage ?: "Kimlik doğrulama başarısız oldu.")
+    } catch (t: Throwable) {
+      Log.e(AUTH_TAG, "Google re-auth failed", t)
+      onReauthError(t.localizedMessage ?: "Kimlik doğrulama başarısız oldu.")
     }
   }
 }

@@ -20,11 +20,13 @@ import com.example.data.local.LocalFollowedArtistEntity
 import com.example.data.local.LocalFollowingEntity
 import com.example.data.local.LocalLibraryDao
 import com.example.data.local.LocalNotificationEntity
+import com.example.data.local.LocalPlaybackHistoryEntity
 import com.example.data.local.LocalPlaylistEntity
 import com.example.data.local.LocalPlaylistTrackEntity
 import com.example.data.local.LocalStoryEntity
 import com.example.data.remote.HybridMusicRepository
 import com.example.data.remote.VideoResolutionResult
+import com.example.ui.components.StickerCatalog
 import com.example.model.AccentPalette
 import com.example.model.ActivityActionType
 import com.example.model.ActivityComment
@@ -37,6 +39,8 @@ import com.example.model.AppThemeMode
 import com.example.model.ArtistFanPost
 import com.example.model.ArtistSummary
 import com.example.model.BlockedUser
+import com.example.model.ChatBackgroundTheme
+import com.example.model.ChatBubbleStyle
 import com.example.model.ChatPrivacy
 import com.example.model.CornerDensity
 import com.example.model.DISCOVER_AUTO_REFRESH_INTERVAL_MS
@@ -48,9 +52,11 @@ import com.example.model.FollowConnection
 import com.example.model.FollowRequest
 import com.example.model.FollowedArtist
 import com.example.model.MessageRequest
+import com.example.model.MusicCategory
 import com.example.model.MusicStoryItem
 import com.example.model.MusicTrack
 import com.example.model.NotificationType
+import com.example.model.PlaybackHistoryRecord
 import com.example.model.Playlist
 import com.example.model.PlaylistCoverStyle
 import com.example.model.PublicProfile
@@ -66,16 +72,21 @@ import com.example.model.UserNotification
 import com.example.model.UserProfile
 import com.example.model.buildDirectChatId
 import com.example.model.sanitizeFirestoreId
+import com.example.util.VizyonChatHideHelper
+import com.example.notifications.FcmWorkerWakeHelper
 import com.example.notifications.NotificationDispatchGuard
 import com.example.notifications.VizyonFcmTokenSync
 import com.example.notifications.VizyonNotificationHelper
+import com.example.notifications.WakeProbeResult
 import com.example.player.PlaybackUiState
 import com.example.player.YouTubeForegroundPlayerManager
 import com.example.ui.auth.isRecentLoginFresh
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -96,7 +107,7 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import com.google.firebase.Timestamp
+import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 sealed interface NotificationDeepLinkTarget {
@@ -127,7 +138,7 @@ data class ArtistDetailData(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class VizyonMainViewModel(
-  private val currentUserId: String?,
+  currentUserId: String?,
   private val firestoreRepo: VizyonFirestoreRepository,
   private val localLibraryDao: LocalLibraryDao,
   private val hybridMusicRepo: HybridMusicRepository,
@@ -135,6 +146,35 @@ class VizyonMainViewModel(
   private val appearancePrefs: AppearancePreferences,
   private val appContext: Context? = null
 ) : ViewModel() {
+
+  private val _currentUserIdFlow = MutableStateFlow(currentUserId?.takeIf { it.isNotBlank() })
+  private val currentUserId: String?
+    get() = _currentUserIdFlow.value
+
+  fun updateAuthenticatedUser(uid: String?) {
+    val cleanUid = uid?.takeIf { it.isNotBlank() }
+    if (_currentUserIdFlow.value == cleanUid) return
+    _currentUserIdFlow.value = cleanUid
+    inMemoryBaselineReady = false
+    inMemorySeenNotificationIds.clear()
+    hydratedLikeCheckIds.clear()
+    openChatBaselinePeerId = null
+    seenOpenChatMessageIds.clear()
+    _likedActivityIdsInSession.value = emptySet()
+    _optimisticChatMessages.value = emptyList()
+    _activeInAppBubble.value = null
+    _activeChatPeer.value = null
+    _selectedPlaylistId.value = null
+    _inspectedFollowUserId.value = null
+    lastAutoTokenHealAtMs = 0L
+    if (!cleanUid.isNullOrBlank()) {
+      appContext?.let { ctx ->
+        NotificationDispatchGuard.setLastActiveUserId(ctx, cleanUid)
+      }
+      bootstrapCloudProfile(cleanUid)
+    }
+    syncPushNotificationRegistration()
+  }
 
   private fun <T> Flow<T>.asSafeUiState(label: String): StateFlow<UiState<T>> =
     map<T, UiState<T>> { UiState.Success(it) }
@@ -229,6 +269,7 @@ class VizyonMainViewModel(
   private var resolveVideoJob: Job? = null
   private var autocompleteJob: Job? = null
   private var searchJob: Job? = null
+  private var catalogJob: Job? = null
   private var catalogSeedCounter: Long = 0L
   private var inMemoryBaselineReady: Boolean = false
   private val inMemorySeenNotificationIds = mutableSetOf<String>()
@@ -238,6 +279,8 @@ class VizyonMainViewModel(
   private val hydratedLikeCheckIds = mutableSetOf<String>()
   private val excludedVideoIdsPerTrack = mutableMapOf<String, MutableSet<String>>()
   private val autoFallbackAttemptsPerTrack = mutableMapOf<String, Int>()
+  private var lastHistoryRecordedTrackId: String? = null
+  private var lastHistoryRecordedAtMs: Long = 0L
 
   val selfRecentTracksState: StateFlow<List<RecentTrackSummary>> =
     appearancePrefs.recentTracksFlow.stateIn(
@@ -246,38 +289,55 @@ class VizyonMainViewModel(
       initialValue = emptyList()
     )
 
+  val playbackHistoryState: StateFlow<List<PlaybackHistoryRecord>> =
+    localLibraryDao.observePlaybackHistory()
+      .map { list -> list.map { it.toPlaybackHistoryRecord() } }
+      .catch { emit(emptyList()) }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = emptyList()
+      )
+
   val userProfileState: StateFlow<UiState<UserProfile?>> =
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.observeUserProfile(currentUserId).asSafeUiState("userProfile")
-    } else {
-      appearancePrefs.localProfileFlow.asSafeUiState("localProfile")
-    }
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) firestoreRepo.observeUserProfile(uid)
+        else appearancePrefs.localProfileFlow
+      }
+      .asSafeUiState("userProfile")
 
   val favoritesState: StateFlow<UiState<List<SavedTrack>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.observeFavorites(currentUserId).asSafeUiState("favorites")
-    } else {
-      localLibraryDao.observeFavorites()
-        .map { list -> list.map { it.toSavedTrack() } }
-        .asSafeUiState("localFavorites")
-    }
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          firestoreRepo.observeFavorites(uid)
+        } else {
+          localLibraryDao.observeFavorites().map { list -> list.map { it.toSavedTrack() } }
+        }
+      }
+      .asSafeUiState("favorites")
 
   val playlistsState: StateFlow<UiState<List<Playlist>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.observePlaylists(currentUserId).asSafeUiState("playlists")
-    } else {
-      localLibraryDao.observePlaylists()
-        .map { list -> list.map { it.toPlaylist() } }
-        .asSafeUiState("localPlaylists")
-    }
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          firestoreRepo.observePlaylists(uid)
+        } else {
+          localLibraryDao.observePlaylists().map { list -> list.map { it.toPlaylist() } }
+        }
+      }
+      .asSafeUiState("playlists")
 
   val selectedPlaylistTracksState: StateFlow<UiState<List<SavedTrack>>> =
-    _selectedPlaylistId
-      .flatMapLatest { playlistId ->
+    combine(_selectedPlaylistId, _currentUserIdFlow) { playlistId, uid ->
+      playlistId to uid
+    }
+      .flatMapLatest { (playlistId, uid) ->
         if (playlistId.isNullOrBlank()) {
           flowOf(emptyList())
-        } else if (!currentUserId.isNullOrBlank()) {
-          firestoreRepo.observePlaylistTracks(currentUserId, playlistId)
+        } else if (!uid.isNullOrBlank()) {
+          firestoreRepo.observePlaylistTracks(uid, playlistId)
         } else {
           localLibraryDao.observePlaylistTracks(playlistId).map { list -> list.map { it.toSavedTrack() } }
         }
@@ -285,13 +345,15 @@ class VizyonMainViewModel(
       .asSafeUiState("playlistTracks")
 
   val blockedUsersState: StateFlow<UiState<List<BlockedUser>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.observeBlockedUsers(currentUserId).asSafeUiState("blockedUsers")
-    } else {
-      localLibraryDao.observeBlockedUsers()
-        .map { list -> list.map { it.toBlockedUser() } }
-        .asSafeUiState("localBlockedUsers")
-    }
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          firestoreRepo.observeBlockedUsers(uid)
+        } else {
+          localLibraryDao.observeBlockedUsers().map { list -> list.map { it.toBlockedUser() } }
+        }
+      }
+      .asSafeUiState("blockedUsers")
 
   private val blockedIdSetFlow: Flow<Set<String>> =
     blockedUsersState.map { st ->
@@ -305,78 +367,93 @@ class VizyonMainViewModel(
     }
 
   val publicListenersState: StateFlow<UiState<List<PublicProfile>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      combine(
-        firestoreRepo.observePublicListeners(currentUserId),
-        blockedIdSetFlow
-      ) { listeners, blockedIds ->
-        listeners.filterNot { profile ->
-          val raw = profile.userId.ifBlank { profile.id }
-          raw.isNotBlank() && sanitizeFirestoreId(raw) in blockedIds
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          combine(
+            firestoreRepo.observePublicListeners(uid),
+            blockedIdSetFlow
+          ) { listeners, blockedIds ->
+            listeners.filterNot { profile ->
+              val raw = profile.userId.ifBlank { profile.id }
+              raw.isNotBlank() && sanitizeFirestoreId(raw) in blockedIds
+            }
+          }
+        } else {
+          flowOf(emptyList())
         }
-      }.asSafeUiState("publicListeners")
-    } else {
-      flowOf(emptyList<PublicProfile>()).asSafeUiState("localPublicListeners")
-    }
+      }
+      .asSafeUiState("publicListeners")
 
   val followingState: StateFlow<UiState<List<FollowConnection>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.observeFollowing(currentUserId).asSafeUiState("following")
-    } else {
-      localLibraryDao.observeFollowing()
-        .map { list -> list.map { it.toFollowConnection() } }
-        .asSafeUiState("localFollowing")
-    }
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          firestoreRepo.observeFollowing(uid)
+        } else {
+          localLibraryDao.observeFollowing().map { list -> list.map { it.toFollowConnection() } }
+        }
+      }
+      .asSafeUiState("following")
 
   val followersState: StateFlow<UiState<List<FollowConnection>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.observeFollowers(currentUserId).asSafeUiState("followers")
-    } else {
-      flowOf(emptyList<FollowConnection>()).asSafeUiState("localFollowers")
-    }
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) firestoreRepo.observeFollowers(uid)
+        else flowOf(emptyList())
+      }
+      .asSafeUiState("followers")
 
   val incomingFollowRequestsState: StateFlow<UiState<List<FollowRequest>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      combine(
-        firestoreRepo.observeIncomingFollowRequests(currentUserId),
-        blockedIdSetFlow
-      ) { list, blockedIds ->
-        list.filter { req ->
-          val rid = req.requesterId.ifBlank { req.id }
-          rid.isNotBlank() && sanitizeFirestoreId(rid) !in blockedIds
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          combine(
+            firestoreRepo.observeIncomingFollowRequests(uid),
+            blockedIdSetFlow
+          ) { list, blockedIds ->
+            list.filter { req ->
+              val rid = req.requesterId.ifBlank { req.id }
+              rid.isNotBlank() && sanitizeFirestoreId(rid) !in blockedIds
+            }
+          }
+        } else {
+          flowOf(emptyList())
         }
-      }.asSafeUiState("incomingFollowRequests")
-    } else {
-      flowOf(emptyList<FollowRequest>()).asSafeUiState("localFollowRequests")
-    }
+      }
+      .asSafeUiState("incomingFollowRequests")
 
   val incomingMessageRequestsState: StateFlow<UiState<List<MessageRequest>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      combine(
-        firestoreRepo.observeIncomingMessageRequests(currentUserId),
-        blockedIdSetFlow
-      ) { list, blockedIds ->
-        list.filter { req ->
-          val rid = req.requesterId.ifBlank { req.id }
-          rid.isNotBlank() && sanitizeFirestoreId(rid) !in blockedIds
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          combine(
+            firestoreRepo.observeIncomingMessageRequests(uid),
+            blockedIdSetFlow
+          ) { list, blockedIds ->
+            list.filter { req ->
+              val rid = req.requesterId.ifBlank { req.id }
+              rid.isNotBlank() && sanitizeFirestoreId(rid) !in blockedIds
+            }
+          }
+        } else {
+          flowOf(emptyList())
         }
-      }.asSafeUiState("incomingMessageRequests")
-    } else {
-      flowOf(emptyList<MessageRequest>()).asSafeUiState("localMessageRequests")
-    }
+      }
+      .asSafeUiState("incomingMessageRequests")
 
   val outgoingRequestKeysState: StateFlow<Set<String>> =
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.observeOutgoingRequestKeys(currentUserId)
-        .catch { emit(emptySet()) }
-        .stateIn(
-          scope = viewModelScope,
-          started = SharingStarted.WhileSubscribed(5000L),
-          initialValue = emptySet()
-        )
-    } else {
-      MutableStateFlow<Set<String>>(emptySet()).asStateFlow()
-    }
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) firestoreRepo.observeOutgoingRequestKeys(uid)
+        else flowOf(emptySet())
+      }
+      .catch { emit(emptySet()) }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = emptySet()
+      )
 
   val pendingRequestsCount: StateFlow<Int> =
     combine(incomingFollowRequestsState, incomingMessageRequestsState) { followSt, msgSt ->
@@ -390,11 +467,13 @@ class VizyonMainViewModel(
     )
 
   val inspectedFollowingState: StateFlow<UiState<List<FollowConnection>>> =
-    _inspectedFollowUserId
-      .flatMapLatest { targetId ->
+    combine(_inspectedFollowUserId, _currentUserIdFlow) { targetId, uid ->
+      targetId to uid
+    }
+      .flatMapLatest { (targetId, uid) ->
         if (targetId.isNullOrBlank()) {
           flowOf(emptyList())
-        } else if (!currentUserId.isNullOrBlank()) {
+        } else if (!uid.isNullOrBlank()) {
           firestoreRepo.observeFollowing(targetId)
         } else {
           localLibraryDao.observeFollowing().map { list -> list.map { it.toFollowConnection() } }
@@ -403,11 +482,13 @@ class VizyonMainViewModel(
       .asSafeUiState("inspectedFollowing")
 
   val inspectedFollowersState: StateFlow<UiState<List<FollowConnection>>> =
-    _inspectedFollowUserId
-      .flatMapLatest { targetId ->
+    combine(_inspectedFollowUserId, _currentUserIdFlow) { targetId, uid ->
+      targetId to uid
+    }
+      .flatMapLatest { (targetId, uid) ->
         if (targetId.isNullOrBlank()) {
           flowOf(emptyList())
-        } else if (!currentUserId.isNullOrBlank()) {
+        } else if (!uid.isNullOrBlank()) {
           firestoreRepo.observeFollowers(targetId)
         } else {
           flowOf(emptyList())
@@ -415,140 +496,210 @@ class VizyonMainViewModel(
       }
       .asSafeUiState("inspectedFollowers")
 
+  private val _chatHideTrigger = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
   val directChatsState: StateFlow<UiState<List<DirectChatThread>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      combine(
-        firestoreRepo.observeDirectChats(currentUserId),
-        blockedIdSetFlow
-      ) { threads, blockedIds ->
-        threads.filterNot { thread ->
-          val peer = thread.peerIdFor(currentUserId)
-          peer.isNotBlank() && sanitizeFirestoreId(peer) in blockedIds
-        }
-      }.asSafeUiState("directChats")
-    } else {
-      combine(
-        localLibraryDao.observeAllDirectMessages(),
-        blockedIdSetFlow
-      ) { msgs, blockedIds ->
-        msgs.groupBy { it.chatId }.mapNotNull { (chatId, list) ->
-          val latest = list.maxByOrNull { it.createdAtMs } ?: return@mapNotNull null
-          if (latest.peerId.isNotBlank() && sanitizeFirestoreId(latest.peerId) in blockedIds) {
-            return@mapNotNull null
+    _currentUserIdFlow
+      .flatMapLatest { activeUid ->
+        if (!activeUid.isNullOrBlank()) {
+          combine(
+            firestoreRepo.observeDirectChats(activeUid),
+            blockedIdSetFlow,
+            _chatHideTrigger
+          ) { threads, blockedIds, _ ->
+            val ctx = appContext
+            threads.filterNot { thread ->
+              val peer = thread.peerIdFor(activeUid)
+              val blocked = peer.isNotBlank() && sanitizeFirestoreId(peer) in blockedIds
+              val hidden =
+                ctx != null &&
+                  peer.isNotBlank() &&
+                  VizyonChatHideHelper.isChatHidden(ctx, activeUid, peer, thread.lastMessageAtMillis)
+              blocked || hidden
+            }
           }
-          DirectChatThread(
-            id = chatId,
-            chatId = chatId,
-            participantIds = listOf("local", latest.peerId),
-            participantNames = mapOf("local" to "Sen", latest.peerId to latest.peerName),
-            participantHandles = mapOf("local" to "@vizyon", latest.peerId to latest.peerHandle),
-            participantAvatars = mapOf("local" to "", latest.peerId to latest.peerAvatarUrl),
-            lastMessageText = latest.text,
-            lastSenderId = latest.senderId,
-            lastTrackTitle = latest.trackTitle,
-            lastMessageAtMillis = latest.createdAtMs
-          )
+        } else {
+          combine(
+            localLibraryDao.observeAllDirectMessages(),
+            blockedIdSetFlow,
+            _chatHideTrigger
+          ) { msgs, blockedIds, _ ->
+            val uid = "local"
+            val ctx = appContext
+            msgs.groupBy { it.chatId }.mapNotNull { (chatId, list) ->
+              val latest = list.maxByOrNull { it.createdAtMs } ?: return@mapNotNull null
+              val blocked = latest.peerId.isNotBlank() && sanitizeFirestoreId(latest.peerId) in blockedIds
+              val hidden =
+                ctx != null &&
+                  latest.peerId.isNotBlank() &&
+                  VizyonChatHideHelper.isChatHidden(ctx, uid, latest.peerId, latest.createdAtMs)
+              if (blocked || hidden) {
+                return@mapNotNull null
+              }
+              DirectChatThread(
+                id = chatId,
+                chatId = chatId,
+                participantIds = listOf("local", latest.peerId),
+                participantNames = mapOf("local" to "Sen", latest.peerId to latest.peerName),
+                participantHandles = mapOf("local" to "@vizyon", latest.peerId to latest.peerHandle),
+                participantAvatars = mapOf("local" to "", latest.peerId to latest.peerAvatarUrl),
+                lastMessageText = latest.text,
+                lastSenderId = latest.senderId,
+                lastTrackTitle = latest.trackTitle,
+                lastMessageAtMillis = latest.createdAtMs
+              )
+            }
+          }
         }
-      }.asSafeUiState("localDirectChats")
-    }
+      }
+      .asSafeUiState("directChats")
 
   val activeChatMessagesState: StateFlow<UiState<List<DirectChatMessage>>> =
     combine(
-      _activeChatPeer.flatMapLatest { peer ->
-        val rawPeerId = peer?.userId?.ifBlank { peer.id }.orEmpty()
-        if (peer == null || rawPeerId.isBlank()) {
-          flowOf(emptyList())
-        } else {
-          val peerId = sanitizeFirestoreId(rawPeerId)
-          if (!currentUserId.isNullOrBlank()) {
-            val chatId = buildDirectChatId(currentUserId, peerId)
-            firestoreRepo.observeChatMessages(chatId, currentUserId)
+      combine(_activeChatPeer, _currentUserIdFlow) { peer, uid -> peer to uid }
+        .flatMapLatest { (peer, uid) ->
+          val rawPeerId = peer?.userId?.ifBlank { peer.id }.orEmpty()
+          if (peer == null || rawPeerId.isBlank()) {
+            flowOf(emptyList())
           } else {
-            val chatId = buildDirectChatId("local", peerId)
-            localLibraryDao.observeDirectMessagesForChat(chatId)
-              .map { list -> list.map { it.toDirectChatMessage() } }
+            val peerId = sanitizeFirestoreId(rawPeerId)
+            if (!uid.isNullOrBlank()) {
+              val chatId = buildDirectChatId(uid, peerId)
+              firestoreRepo.observeChatMessages(chatId, uid)
+            } else {
+              val chatId = buildDirectChatId("local", peerId)
+              localLibraryDao.observeDirectMessagesForChat(chatId)
+                .map { list -> list.map { it.toDirectChatMessage() } }
+            }
           }
-        }
-      },
+        },
       _optimisticChatMessages,
-      _activeChatPeer
-    ) { confirmed, optimistic, peer ->
+      _activeChatPeer,
+      _currentUserIdFlow,
+      _chatHideTrigger
+    ) { confirmed, optimistic, peer, uidRaw, _ ->
       val rawPeerId = peer?.userId?.ifBlank { peer.id }.orEmpty()
       if (peer == null || rawPeerId.isBlank()) {
         emptyList()
       } else {
-        val selfUid = currentUserId ?: "local"
+        val selfUid = uidRaw ?: "local"
         val chatId = buildDirectChatId(selfUid, sanitizeFirestoreId(rawPeerId))
         val confirmedIds = confirmed.map { it.id }.toSet()
         val pendingForChat = optimistic.filter { it.chatId == chatId && it.id !in confirmedIds }
-        (confirmed + pendingForChat).sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+        val allMsgs =
+          (confirmed + pendingForChat)
+            .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+            .distinctBy { msg ->
+              msg.id.ifBlank { "${msg.senderId}_${msg.text}_${msg.createdAt?.seconds ?: 0L}" }
+            }
+        val ctx = appContext
+        if (ctx == null) allMsgs
+        else allMsgs.filterNot {
+          VizyonChatHideHelper.isMessageHidden(
+            context = ctx,
+            uid = selfUid,
+            messageId = it.id,
+            peerId = sanitizeFirestoreId(rawPeerId),
+            messageTimestampMs = it.createdAt?.toDate()?.time ?: 0L
+          )
+        }
       }
     }.asSafeUiState("activeChatMessages")
 
+  val activeChatThreadState: StateFlow<DirectChatThread?> =
+    combine(_activeChatPeer, _currentUserIdFlow) { peer, uid -> peer to uid }
+      .flatMapLatest { (peer, uid) ->
+        val rawPeerId = peer?.userId?.ifBlank { peer.id }.orEmpty()
+        if (peer == null || rawPeerId.isBlank() || uid.isNullOrBlank()) {
+          flowOf(null)
+        } else {
+          val chatId = buildDirectChatId(uid, sanitizeFirestoreId(rawPeerId))
+          firestoreRepo.observeDirectChatThread(chatId, uid)
+        }
+      }
+      .catch { emit(null) }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = null
+      )
+
   val followedArtistsState: StateFlow<UiState<List<FollowedArtist>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.observeFollowedArtists(currentUserId).asSafeUiState("followedArtists")
-    } else {
-      localLibraryDao.observeFollowedArtists()
-        .map { list -> list.map { it.toFollowedArtist() } }
-        .asSafeUiState("localFollowedArtists")
-    }
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          firestoreRepo.observeFollowedArtists(uid)
+        } else {
+          localLibraryDao.observeFollowedArtists().map { list -> list.map { it.toFollowedArtist() } }
+        }
+      }
+      .asSafeUiState("followedArtists")
 
   // Strictly user-published shares & reposts; automatic LISTENING pings are NEVER shown in Akış.
   val activityFeedState: StateFlow<UiState<List<ActivityFeedItem>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      combine(
-        firestoreRepo.observePublicActivityFeed(currentUserId),
-        blockedIdSetFlow
-      ) { list, blockedIds ->
-        list.filterNot { item ->
-          item.actionType == ActivityActionType.LISTENING.name ||
-            (item.userId.isNotBlank() && sanitizeFirestoreId(item.userId) in blockedIds)
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          combine(
+            firestoreRepo.observePublicActivityFeed(uid),
+            blockedIdSetFlow
+          ) { list, blockedIds ->
+            list.filterNot { item ->
+              item.actionType == ActivityActionType.LISTENING.name ||
+                (item.userId.isNotBlank() && sanitizeFirestoreId(item.userId) in blockedIds)
+            }
+          }
+        } else {
+          combine(
+            localLibraryDao.observeActivityFeed(),
+            blockedIdSetFlow
+          ) { list, blockedIds ->
+            list.filterNot { it.actionType == ActivityActionType.LISTENING.name }
+              .map { it.toActivityFeedItem() }
+              .filterNot { it.userId.isNotBlank() && sanitizeFirestoreId(it.userId) in blockedIds }
+          }
         }
-      }.asSafeUiState("activityFeed")
-    } else {
-      combine(
-        localLibraryDao.observeActivityFeed(),
-        blockedIdSetFlow
-      ) { list, blockedIds ->
-        list.filterNot { it.actionType == ActivityActionType.LISTENING.name }
-          .map { it.toActivityFeedItem() }
-          .filterNot { it.userId.isNotBlank() && sanitizeFirestoreId(it.userId) in blockedIds }
-      }.asSafeUiState("localActivityFeed")
-    }
+      }
+      .asSafeUiState("activityFeed")
 
   val storiesState: StateFlow<UiState<List<MusicStoryItem>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      combine(
-        firestoreRepo.observePublicStories(currentUserId),
-        blockedIdSetFlow
-      ) { list, blockedIds ->
-        val now = System.currentTimeMillis()
-        list.filter { story ->
-          (story.expiresAtMillis == 0L || story.expiresAtMillis > now) &&
-            (story.userId.isBlank() || sanitizeFirestoreId(story.userId) !in blockedIds)
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          combine(
+            firestoreRepo.observePublicStories(uid),
+            blockedIdSetFlow
+          ) { list, blockedIds ->
+            val now = System.currentTimeMillis()
+            list.filter { story ->
+              (story.expiresAtMillis == 0L || story.expiresAtMillis > now) &&
+                (story.userId.isBlank() || sanitizeFirestoreId(story.userId) !in blockedIds)
+            }
+          }
+        } else {
+          combine(
+            localLibraryDao.observeStories(),
+            blockedIdSetFlow
+          ) { list, blockedIds ->
+            val now = System.currentTimeMillis()
+            list.map { it.toMusicStoryItem() }.filter { story ->
+              (story.expiresAtMillis == 0L || story.expiresAtMillis > now) &&
+                (story.userId.isBlank() || sanitizeFirestoreId(story.userId) !in blockedIds)
+            }
+          }
         }
-      }.asSafeUiState("stories")
-    } else {
-      combine(
-        localLibraryDao.observeStories(),
-        blockedIdSetFlow
-      ) { list, blockedIds ->
-        val now = System.currentTimeMillis()
-        list.map { it.toMusicStoryItem() }.filter { story ->
-          (story.expiresAtMillis == 0L || story.expiresAtMillis > now) &&
-            (story.userId.isBlank() || sanitizeFirestoreId(story.userId) !in blockedIds)
-        }
-      }.asSafeUiState("localStories")
-    }
+      }
+      .asSafeUiState("stories")
 
   val artistFanPostsState: StateFlow<UiState<List<ArtistFanPost>>> =
-    _selectedArtistId
-      .flatMapLatest { artistId ->
+    combine(_selectedArtistId, _currentUserIdFlow) { artistId, uid ->
+      artistId to uid
+    }
+      .flatMapLatest { (artistId, uid) ->
         if (artistId.isNullOrBlank()) {
           flowOf(emptyList())
-        } else if (!currentUserId.isNullOrBlank()) {
-          firestoreRepo.observeArtistFanPosts(currentUserId, artistId)
+        } else if (!uid.isNullOrBlank()) {
+          firestoreRepo.observeArtistFanPosts(uid, artistId)
         } else {
           localLibraryDao.observeFanPosts(artistId).map { list -> list.map { it.toArtistFanPost() } }
         }
@@ -556,12 +707,14 @@ class VizyonMainViewModel(
       .asSafeUiState("artistFanPosts")
 
   val activityCommentsState: StateFlow<UiState<List<ActivityComment>>> =
-    _selectedCommentActivityId
-      .flatMapLatest { activityId ->
+    combine(_selectedCommentActivityId, _currentUserIdFlow) { activityId, uid ->
+      activityId to uid
+    }
+      .flatMapLatest { (activityId, uid) ->
         if (activityId.isNullOrBlank()) {
           flowOf(emptyList())
-        } else if (!currentUserId.isNullOrBlank()) {
-          firestoreRepo.observeActivityComments(currentUserId, activityId)
+        } else if (!uid.isNullOrBlank()) {
+          firestoreRepo.observeActivityComments(uid, activityId)
         } else {
           localLibraryDao.observeActivityComments(activityId).map { list -> list.map { it.toActivityComment() } }
         }
@@ -569,12 +722,14 @@ class VizyonMainViewModel(
       .asSafeUiState("activityComments")
 
   val activityLikersState: StateFlow<UiState<List<ActivityLikeUser>>> =
-    _selectedLikesActivityId
-      .flatMapLatest { activityId ->
+    combine(_selectedLikesActivityId, _currentUserIdFlow) { activityId, uid ->
+      activityId to uid
+    }
+      .flatMapLatest { (activityId, uid) ->
         if (activityId.isNullOrBlank()) {
           flowOf(emptyList())
-        } else if (!currentUserId.isNullOrBlank()) {
-          firestoreRepo.observeActivityLikes(currentUserId, activityId)
+        } else if (!uid.isNullOrBlank()) {
+          firestoreRepo.observeActivityLikes(uid, activityId)
         } else {
           val me = (userProfileState.value as? UiState.Success)?.data
           if (activityId in _likedActivityIdsInSession.value) {
@@ -597,34 +752,38 @@ class VizyonMainViewModel(
       .asSafeUiState("activityLikers")
 
   val notificationsState: StateFlow<UiState<List<UserNotification>>> =
-    if (!currentUserId.isNullOrBlank()) {
-      combine(
-        firestoreRepo.observeNotifications(currentUserId),
-        blockedIdSetFlow
-      ) { list, blockedIds ->
-        list.filterNot { notif ->
-          notif.senderId.isNotBlank() && sanitizeFirestoreId(notif.senderId) in blockedIds
+    _currentUserIdFlow
+      .flatMapLatest { uid ->
+        if (!uid.isNullOrBlank()) {
+          combine(
+            firestoreRepo.observeNotifications(uid),
+            blockedIdSetFlow
+          ) { list, blockedIds ->
+            list.filterNot { notif ->
+              notif.senderId.isNotBlank() && sanitizeFirestoreId(notif.senderId) in blockedIds
+            }
+          }
+        } else {
+          combine(
+            localLibraryDao.observeNotifications(),
+            blockedIdSetFlow
+          ) { list, blockedIds ->
+            list.map { it.toUserNotification() }.filterNot { notif ->
+              notif.senderId.isNotBlank() && sanitizeFirestoreId(notif.senderId) in blockedIds
+            }
+          }
         }
-      }.asSafeUiState("notifications")
-    } else {
-      combine(
-        localLibraryDao.observeNotifications(),
-        blockedIdSetFlow
-      ) { list, blockedIds ->
-        list.map { it.toUserNotification() }.filterNot { notif ->
-          notif.senderId.isNotBlank() && sanitizeFirestoreId(notif.senderId) in blockedIds
-        }
-      }.asSafeUiState("localNotifications")
-    }
+      }
+      .asSafeUiState("notifications")
 
   val isBlockedByActivePeerState: StateFlow<Boolean> =
-    _activeChatPeer
-      .flatMapLatest { peer ->
+    combine(_activeChatPeer, _currentUserIdFlow) { peer, uid -> peer to uid }
+      .flatMapLatest { (peer, uid) ->
         val rawPeerId = peer?.userId?.ifBlank { peer.id }.orEmpty()
-        if (rawPeerId.isBlank() || currentUserId.isNullOrBlank()) {
+        if (rawPeerId.isBlank() || uid.isNullOrBlank()) {
           flowOf(false)
         } else {
-          firestoreRepo.observeIsBlockedByPeer(currentUserId, sanitizeFirestoreId(rawPeerId))
+          firestoreRepo.observeIsBlockedByPeer(uid, sanitizeFirestoreId(rawPeerId))
         }
       }
       .catch { emit(false) }
@@ -646,13 +805,15 @@ class VizyonMainViewModel(
       )
 
   init {
+    val initialUid = currentUserId
     appContext?.let { ctx ->
-      if (!currentUserId.isNullOrBlank()) {
-        NotificationDispatchGuard.setLastActiveUserId(ctx, currentUserId)
+      if (!initialUid.isNullOrBlank()) {
+        NotificationDispatchGuard.setLastActiveUserId(ctx, initialUid)
       }
-      val uidKey = currentUserId ?: "guest"
       viewModelScope.launch {
-        blockedIdSetFlow.collect { blockedIds ->
+        combine(_currentUserIdFlow, blockedIdSetFlow) { uid, blockedIds ->
+          (uid ?: "guest") to blockedIds
+        }.collect { (uidKey, blockedIds) ->
           NotificationDispatchGuard.setBlockedUserIds(ctx, uidKey, blockedIds)
         }
       }
@@ -670,21 +831,24 @@ class VizyonMainViewModel(
       }
       syncPushNotificationRegistration(cfg)
     }
-    if (!currentUserId.isNullOrBlank()) {
-      bootstrapCloudProfile(currentUserId)
-      viewModelScope.launch {
-        activityFeedState.collect { st ->
-          val items = (st as? UiState.Success)?.data ?: return@collect
-          val unhydrated =
-            items.map { sanitizeFirestoreId(it.id) }
-              .filter { it.isNotBlank() && it !in hydratedLikeCheckIds }
-              .take(35)
-          if (unhydrated.isNotEmpty()) {
-            hydratedLikeCheckIds.addAll(unhydrated)
-            val liked = firestoreRepo.fetchLikedActivityIds(currentUserId, unhydrated)
-            if (liked.isNotEmpty()) {
-              _likedActivityIdsInSession.value = _likedActivityIdsInSession.value + liked
-            }
+    if (!initialUid.isNullOrBlank()) {
+      bootstrapCloudProfile(initialUid)
+    }
+    viewModelScope.launch {
+      combine(_currentUserIdFlow, activityFeedState) { uid, st ->
+        uid to st
+      }.collect { (uid, st) ->
+        if (uid.isNullOrBlank()) return@collect
+        val items = (st as? UiState.Success)?.data ?: return@collect
+        val unhydrated =
+          items.map { sanitizeFirestoreId(it.id) }
+            .filter { it.isNotBlank() && it !in hydratedLikeCheckIds }
+            .take(35)
+        if (unhydrated.isNotEmpty()) {
+          hydratedLikeCheckIds.addAll(unhydrated)
+          val liked = firestoreRepo.fetchLikedActivityIds(uid, unhydrated)
+          if (liked.isNotEmpty()) {
+            _likedActivityIdsInSession.value = _likedActivityIdsInSession.value + liked
           }
         }
       }
@@ -717,32 +881,33 @@ class VizyonMainViewModel(
     }
     startRealtimeNotificationDispatcher()
     startActiveChatReceiveChimeWatcher()
-    if (!currentUserId.isNullOrBlank()) {
-      viewModelScope.launch {
-        combine(userProfileState, appearanceState) { st, cfg -> st to cfg }
-          .collect { (st, cfg) ->
-            val profile = (st as? UiState.Success)?.data ?: return@collect
-            val pushAllowed = cfg.notificationsEnabled && cfg.backgroundNotifServiceEnabled
-            val needsHeal = pushAllowed && (profile.fcmToken.isBlank() || !profile.fcmPushEnabled)
-            val now = System.currentTimeMillis()
-            if (needsHeal && now - lastAutoTokenHealAtMs > 20_000L) {
-              lastAutoTokenHealAtMs = now
-              syncPushNotificationRegistration(cfg)
-            }
-          }
+    viewModelScope.launch {
+      combine(_currentUserIdFlow, userProfileState, appearanceState) { uid, st, cfg ->
+        Triple(uid, st, cfg)
+      }.collect { (uid, st, cfg) ->
+        if (uid.isNullOrBlank()) return@collect
+        val profile = (st as? UiState.Success)?.data ?: return@collect
+        val pushAllowed = cfg.notificationsEnabled && cfg.backgroundNotifServiceEnabled
+        val needsHeal = pushAllowed && (profile.fcmToken.isBlank() || !profile.fcmPushEnabled)
+        val now = System.currentTimeMillis()
+        if (needsHeal && now - lastAutoTokenHealAtMs > 20_000L) {
+          lastAutoTokenHealAtMs = now
+          syncPushNotificationRegistration(cfg)
+        }
       }
     }
   }
 
   private fun startRealtimeNotificationDispatcher() {
-    val flow =
-      if (!currentUserId.isNullOrBlank()) {
-        firestoreRepo.observeNotifications(currentUserId)
-      } else {
-        localLibraryDao.observeNotifications().map { list -> list.map { it.toUserNotification() } }
-      }
     viewModelScope.launch {
-      flow
+      _currentUserIdFlow
+        .flatMapLatest { uid ->
+          if (!uid.isNullOrBlank()) {
+            firestoreRepo.observeNotifications(uid)
+          } else {
+            localLibraryDao.observeNotifications().map { list -> list.map { it.toUserNotification() } }
+          }
+        }
         .retryWhen { cause, attempt ->
           if (cause is CancellationException) {
             false
@@ -778,6 +943,13 @@ class VizyonMainViewModel(
           seenOpenChatMessageIds.clear()
           seenOpenChatMessageIds.addAll(messages.map { it.id })
           openChatBaselinePeerId = peerId
+          if (fg) {
+            val latestTs =
+              messages.maxOfOrNull { it.createdAt?.toDate()?.time ?: 0L }
+                ?.takeIf { it > 0L }
+                ?: System.currentTimeMillis()
+            markActiveChatRead(peerId, latestTs)
+          }
           return@collect
         }
         val newlyReceived =
@@ -788,10 +960,27 @@ class VizyonMainViewModel(
               msg.senderId.isNotBlank()
           }
         seenOpenChatMessageIds.addAll(messages.map { it.id })
-        if (newlyReceived.isNotEmpty() && fg && appearanceState.value.notificationsEnabled) {
-          StudioSoundEngine.playMessageReceiveChime(appContext)
+        if (newlyReceived.isNotEmpty() && fg) {
+          val latestTs =
+            newlyReceived.maxOfOrNull { it.createdAt?.toDate()?.time ?: 0L }
+              ?.takeIf { it > 0L }
+              ?: System.currentTimeMillis()
+          markActiveChatRead(peerId, latestTs)
+          if (appearanceState.value.notificationsEnabled) {
+            StudioSoundEngine.playMessageReceiveChime(appContext)
+          }
         }
       }
+    }
+  }
+
+  private fun markActiveChatRead(peerId: String, readAtMillis: Long = System.currentTimeMillis()) {
+    val cleanPeerId = sanitizeFirestoreId(peerId)
+    if (cleanPeerId.isBlank()) return
+    appContext?.let { VizyonNotificationHelper.cancelNotificationsForSender(it, cleanPeerId) }
+    val uid = currentUserId ?: return
+    viewModelScope.launch {
+      firestoreRepo.markDirectChatRead(uid, cleanPeerId, readAtMillis)
     }
   }
 
@@ -870,6 +1059,13 @@ class VizyonMainViewModel(
       inMemoryBaselineReady = true
       val unread = filteredList.filter { !it.read }
       unread.forEach { newNotif ->
+        val nType = NotificationType.fromRaw(newNotif.type)
+        if (newNotif.senderId.isNotBlank() &&
+          (nType == NotificationType.MESSAGE || nType == NotificationType.VOICE_MESSAGE || nType == NotificationType.MESSAGE_REQUEST)
+        ) {
+          VizyonChatHideHelper.unhideChatThread(ctx, uidKey, newNotif.senderId)
+          _chatHideTrigger.value = System.currentTimeMillis()
+        }
         if (NotificationDispatchGuard.isNotificationSeen(ctx, uidKey, newNotif.id)) return@forEach
         if (isInitialProcessBatch && newNotif.sent) {
           NotificationDispatchGuard.markNotificationSeen(ctx, uidKey, newNotif.id)
@@ -877,14 +1073,27 @@ class VizyonMainViewModel(
         }
         if (_isAppInForeground.value) {
           NotificationDispatchGuard.markNotificationSeen(ctx, uidKey, newNotif.id)
+          val dedupSenderKey = newNotif.senderId.ifBlank { VizyonNotificationHelper.cleanDisplayNameOnly(newNotif.senderName) }
+          val dedupBody = VizyonNotificationHelper.sanitizeNotificationMessage(newNotif)
+          val sentTimeMs = newNotif.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+          NotificationDispatchGuard.recordContentDispatched(ctx, uidKey, dedupSenderKey, nType.name, dedupBody, sentTimeMs)
           presentInAppBubbleIfAllowed(newNotif)
         } else {
+          // Cross-channel content dedup: skip system notification if FCM already posted this same notification
+          val dedupSenderKey = newNotif.senderId.ifBlank { VizyonNotificationHelper.cleanDisplayNameOnly(newNotif.senderName) }
+          val dedupBody = VizyonNotificationHelper.sanitizeNotificationMessage(newNotif)
+          val sentTimeMs = newNotif.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+          if (NotificationDispatchGuard.wasContentRecentlyDispatched(ctx, uidKey, dedupSenderKey, nType.name, dedupBody, sentTimeMs)) {
+            NotificationDispatchGuard.markNotificationSeen(ctx, uidKey, newNotif.id)
+            return@forEach
+          }
           // Use fast non-blocking MessagingStyle path in background so OS process freeze
           // or background network limits never drop or delay delivery, and only mark seen
           // once NotificationManager.notify actually succeeds.
           val posted = VizyonNotificationHelper.postFcmNotificationFast(ctx, newNotif)
           if (posted) {
             NotificationDispatchGuard.markNotificationSeen(ctx, uidKey, newNotif.id)
+            NotificationDispatchGuard.recordContentDispatched(ctx, uidKey, dedupSenderKey, nType.name, dedupBody, sentTimeMs)
           }
         }
       }
@@ -934,9 +1143,20 @@ class VizyonMainViewModel(
         config?.cloudAvatarDataUrl?.takeIf { it.isNotBlank() }
           ?: fbUser?.photoUrl?.toString().orEmpty()
       val (passHash, passSalt) = appearancePrefs.currentVaultPasscodePair()
-      val cachedToken = appContext?.let { NotificationDispatchGuard.getCachedFcmToken(it) }.orEmpty()
+      var cachedToken = appContext?.let { NotificationDispatchGuard.getCachedFcmToken(it) }.orEmpty()
       val pushEnabledFlag =
         (config?.notificationsEnabled ?: true) && (config?.backgroundNotifServiceEnabled ?: true)
+      if (pushEnabledFlag && cachedToken.isBlank()) {
+        val freshToken =
+          runCatching {
+            @Suppress("DEPRECATION")
+            FirebaseMessaging.getInstance().token.await()
+          }.getOrNull()?.trim().orEmpty()
+        if (freshToken.isNotBlank()) {
+          cachedToken = freshToken
+          appContext?.let { NotificationDispatchGuard.cacheFcmToken(it, freshToken) }
+        }
+      }
 
       firestoreRepo.ensureUserProfileExists(
         uid = uid,
@@ -1033,7 +1253,8 @@ class VizyonMainViewModel(
         requireFollowApproval = requireFollowApproval,
         backgroundNotifServiceEnabled = backgroundNotifServiceEnabled
       )
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         val fbUser = Firebase.auth.currentUser
         val avatarUrl =
           appearancePrefs.currentCloudAvatarDataUrl().ifBlank { fbUser?.photoUrl?.toString().orEmpty() }
@@ -1042,7 +1263,7 @@ class VizyonMainViewModel(
 
         val cachedToken = appContext?.let { NotificationDispatchGuard.getCachedFcmToken(it) }.orEmpty()
         firestoreRepo.ensureUserProfileExists(
-          uid = currentUserId,
+          uid = uid,
           displayName = displayName,
           photoUrl = avatarUrl,
           handle = handle,
@@ -1066,7 +1287,7 @@ class VizyonMainViewModel(
           fcmPushEnabled = backgroundNotifServiceEnabled
         )
         firestoreRepo.updateUserProfile(
-          userId = currentUserId,
+          userId = uid,
           displayName = displayName,
           handle = handle,
           bio = bio,
@@ -1132,10 +1353,11 @@ class VizyonMainViewModel(
         notifyUser("Güvenlik şifresi en az 4 karakter olmalıdır.")
         return@launch
       }
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         val (hash, salt) = appearancePrefs.currentVaultPasscodePair()
         firestoreRepo.updateCloudBackupFields(
-          currentUserId,
+          uid,
           mapOf(
             "securityPasscodeHash" to hash,
             "securityPasscodeSalt" to salt,
@@ -1155,9 +1377,10 @@ class VizyonMainViewModel(
     }
     viewModelScope.launch {
       appearancePrefs.updateVaultSettings(rememberMe, lockOnLaunch)
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo.updateCloudBackupFields(
-          currentUserId,
+          uid,
           mapOf("rememberMe" to rememberMe, "lockOnLaunch" to lockOnLaunch)
         )
       }
@@ -1172,7 +1395,10 @@ class VizyonMainViewModel(
     }
     viewModelScope.launch {
       val cfg = appearanceState.value
-      val profile = (userProfileState.value as? UiState.Success)?.data ?: appearancePrefs.localProfileFlow.first()
+      val profile =
+        (userProfileState.value as? UiState.Success)?.data
+          ?: runCatching { appearancePrefs.localProfileFlow.first() }.getOrNull()
+          ?: UserProfile()
       val (passHash, passSalt) = appearancePrefs.currentVaultPasscodePair()
       val recents = appearancePrefs.currentRecentTracks()
       val avatar = cfg.cloudAvatarDataUrl.ifBlank { profile.photoUrl }
@@ -1216,8 +1442,9 @@ class VizyonMainViewModel(
       return
     }
     if (_isDeletingAccount.value) return
+    val uid = currentUserId
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank() && !bypassFreshnessPreCheck) {
+      if (!uid.isNullOrBlank() && !bypassFreshnessPreCheck) {
         val fbUser = Firebase.auth.currentUser
         if (fbUser != null && !isRecentLoginFresh(fbUser)) {
           notifyUser("Güvenlik duvarı: Hesabı silmeden önce Google hesabınla yeniden doğrulama yapmalısın.")
@@ -1229,13 +1456,13 @@ class VizyonMainViewModel(
       try {
         appContext?.let { ctx ->
           VizyonNotificationHelper.cancelAllSystemNotifications(ctx)
-          if (!currentUserId.isNullOrBlank()) {
-            VizyonFcmTokenSync.clearTokenOnSignOutOrDelete(ctx, currentUserId)
+          if (!uid.isNullOrBlank()) {
+            VizyonFcmTokenSync.clearTokenOnSignOutOrDelete(ctx, uid)
           }
         }
         playerManager.resetAllForAccountDeletion()
-        if (!currentUserId.isNullOrBlank()) {
-          val res = firestoreRepo.deleteAllUserDataAndAccount(currentUserId)
+        if (!uid.isNullOrBlank()) {
+          val res = firestoreRepo.deleteAllUserDataAndAccount(uid)
           val err = res.exceptionOrNull()
           if (err is FirebaseAuthRecentLoginRequiredException) {
             _isDeletingAccount.value = false
@@ -1259,12 +1486,36 @@ class VizyonMainViewModel(
     }
   }
 
+  private suspend fun buildPersonalizedGenrePreferences(
+    settingsGenres: List<String> = appearanceState.value.favoriteGenres
+  ): List<String> {
+    val resolvedSettingsGenres =
+      settingsGenres.ifEmpty {
+        runCatching { appearancePrefs.configFlow.first().favoriteGenres }.getOrDefault(emptyList())
+      }
+    val validCategoryLabels = MusicCategory.entries.map { it.label }.toSet()
+    val historyRows = runCatching { localLibraryDao.getTopPlaybackHistory(60) }.getOrDefault(emptyList())
+    val historyScoreByGenre = mutableMapOf<String, Int>()
+    historyRows.forEach { entry ->
+      val tag = entry.categoryTag.trim()
+      if (tag.isNotBlank() && tag in validCategoryLabels) {
+        historyScoreByGenre[tag] = (historyScoreByGenre[tag] ?: 0) + entry.playCount.coerceAtLeast(1)
+      }
+    }
+    val rankedHistoryGenres =
+      historyScoreByGenre.entries
+        .sortedByDescending { it.value }
+        .map { it.key }
+    return (resolvedSettingsGenres + rankedHistoryGenres).distinct().take(8)
+  }
+
   fun refreshCatalog(
     preferredGenres: List<String> = appearanceState.value.favoriteGenres,
     preferredLanguage: AppLanguage = appearanceState.value.preferredLanguage,
     isAutoRefresh: Boolean = false
   ) {
-    viewModelScope.launch {
+    catalogJob?.cancel()
+    catalogJob = viewModelScope.launch {
       if (isAutoRefresh) {
         _isAutoRefreshingCatalog.value = true
       } else if (_catalogState.value !is UiState.Success) {
@@ -1273,8 +1524,9 @@ class VizyonMainViewModel(
       try {
         catalogSeedCounter += 1L
         val launchSeed = System.currentTimeMillis() + catalogSeedCounter * 7919L
+        val personalizedGenres = buildPersonalizedGenrePreferences(preferredGenres)
         val (tracks, artists, status) =
-          hybridMusicRepo.loadHomeCatalog(preferredGenres, preferredLanguage, showcaseSeed = launchSeed)
+          hybridMusicRepo.loadHomeCatalog(personalizedGenres, preferredLanguage, showcaseSeed = launchSeed)
         _catalogState.value = UiState.Success(HomeCatalogData(tracks, artists, status))
         appearancePrefs.updateLastCatalogRefreshMs(System.currentTimeMillis())
       } catch (e: CancellationException) {
@@ -1284,7 +1536,9 @@ class VizyonMainViewModel(
           _catalogState.value = UiState.Error(e.localizedMessage ?: "Katalog yüklenemedi")
         }
       } finally {
-        _isAutoRefreshingCatalog.value = false
+        if (catalogJob == coroutineContext[Job]) {
+          _isAutoRefreshingCatalog.value = false
+        }
       }
     }
   }
@@ -1356,12 +1610,14 @@ class VizyonMainViewModel(
     _openNowPlayingNonce.value += 1
     viewModelScope.launch {
       val updatedRecent = appearancePrefs.recordRecentTrack(initialTrack)
-      if (!currentUserId.isNullOrBlank()) {
+      recordTrackInLocalHistory(initialTrack)
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         val cfg = appearanceState.value
         val profile = (userProfileState.value as? UiState.Success)?.data
         val shareAllowed = cfg.shareListeningActivity && (profile?.shareActivity ?: true)
         if (shareAllowed) {
-          firestoreRepo.updateLiveListeningStatus(currentUserId, initialTrack, updatedRecent)
+          firestoreRepo.updateLiveListeningStatus(uid, initialTrack, updatedRecent)
         }
       }
     }
@@ -1377,12 +1633,14 @@ class VizyonMainViewModel(
           is VideoResolutionResult.Success -> {
             playerManager.onVideoResolved(result.track, queue)
             val updatedRecent = appearancePrefs.recordRecentTrack(result.track)
-            if (!currentUserId.isNullOrBlank()) {
+            recordTrackInLocalHistory(result.track, countNewPlay = false)
+            val uid = currentUserId
+            if (!uid.isNullOrBlank()) {
               val cfg = appearanceState.value
               val profile = (userProfileState.value as? UiState.Success)?.data
               val shareAllowed = cfg.shareListeningActivity && (profile?.shareActivity ?: true)
               if (shareAllowed) {
-                firestoreRepo.updateLiveListeningStatus(currentUserId, result.track, updatedRecent)
+                firestoreRepo.updateLiveListeningStatus(uid, result.track, updatedRecent)
               }
             }
           }
@@ -1448,6 +1706,7 @@ class VizyonMainViewModel(
         return
       }
     }
+    resolveVideoJob?.cancel()
     playerManager.onIFrameError(code)
   }
 
@@ -1464,11 +1723,16 @@ class VizyonMainViewModel(
     checkAndAutoRefreshDiscover()
     appContext?.let { ctx ->
       StudioSoundEngine.warmup(ctx)
+      FcmWorkerWakeHelper.initContext(ctx)
     }
     syncPushNotificationRegistration()
-    if (!currentUserId.isNullOrBlank()) {
+    if (appearanceState.value.notificationsEnabled && appearanceState.value.backgroundNotifServiceEnabled) {
+      FcmWorkerWakeHelper.pingWakeAsync()
+    }
+    val uid = currentUserId
+    if (!uid.isNullOrBlank()) {
       viewModelScope.launch {
-        val latest = firestoreRepo.fetchLatestNotificationsOnce(currentUserId)
+        val latest = firestoreRepo.fetchLatestNotificationsOnce(uid)
         if (latest.isNotEmpty()) {
           processIncomingNotifications(latest)
         }
@@ -1523,9 +1787,10 @@ class VizyonMainViewModel(
     val currentFavs = (favoritesState.value as? UiState.Success)?.data.orEmpty()
     val isFav = currentFavs.any { it.trackId == safeId || it.id == safeId }
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
-          .toggleFavorite(currentUserId, track, isFav)
+          .toggleFavorite(uid, track, isFav)
           .onSuccess { notifyUser(if (isFav) "Favorilerden çıkarıldı" else "Favorilere eklendi") }
           .onFailure { notifyUser(it.localizedMessage ?: "İşlem başarısız") }
       } else {
@@ -1583,9 +1848,10 @@ class VizyonMainViewModel(
     sharedPublic: Boolean
   ) {
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
-          .createPlaylist(currentUserId, title, description, accentHex, coverStyle, sharedPublic)
+          .createPlaylist(uid, title, description, accentHex, coverStyle, sharedPublic)
           .onSuccess { notifyUser("Çalma listesi oluşturuldu") }
           .onFailure { notifyUser(it.localizedMessage ?: "Çalma listesi oluşturulamadı") }
       } else {
@@ -1613,9 +1879,10 @@ class VizyonMainViewModel(
   fun addTrackToPlaylist(playlistId: String, track: MusicTrack) {
     val safeTrackId = sanitizeFirestoreId(track.trackId)
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
-          .addTrackToPlaylist(currentUserId, playlistId, track)
+          .addTrackToPlaylist(uid, playlistId, track)
           .onSuccess { notifyUser("Parça çalma listesine eklendi") }
           .onFailure { notifyUser(it.localizedMessage ?: "Eklenemedi") }
       } else {
@@ -1643,9 +1910,10 @@ class VizyonMainViewModel(
   fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
     val safeTrackId = sanitizeFirestoreId(trackId)
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
-          .removeTrackFromPlaylist(currentUserId, playlistId, safeTrackId)
+          .removeTrackFromPlaylist(uid, playlistId, safeTrackId)
           .onSuccess { notifyUser("Parça listeden çıkarıldı") }
           .onFailure { notifyUser(it.localizedMessage ?: "Çıkarılamadı") }
       } else {
@@ -1659,9 +1927,10 @@ class VizyonMainViewModel(
 
   fun deletePlaylist(playlistId: String) {
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
-          .deletePlaylist(currentUserId, playlistId)
+          .deletePlaylist(uid, playlistId)
           .onSuccess {
             if (_selectedPlaylistId.value == playlistId) _selectedPlaylistId.value = null
             notifyUser("Çalma listesi silindi")
@@ -1702,9 +1971,10 @@ class VizyonMainViewModel(
     val followed = (followedArtistsState.value as? UiState.Success)?.data.orEmpty()
     val isFollowing = followed.any { it.artistId == safeId || it.id == safeId }
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
-          .toggleFollowArtist(currentUserId, artist, isFollowing)
+          .toggleFollowArtist(uid, artist, isFollowing)
           .onSuccess {
             notifyUser(if (isFollowing) "${artist.name} takipten çıkarıldı" else "${artist.name} takip ediliyor")
           }
@@ -1734,9 +2004,10 @@ class VizyonMainViewModel(
     val authorName = profile?.displayName ?: "Vizyon Dinleyicisi"
     val authorHandle = profile?.handle ?: "@vizyon"
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
-          .postArtistFanMessage(currentUserId, artistId, authorName, authorHandle, message, tag)
+          .postArtistFanMessage(uid, artistId, authorName, authorHandle, message, tag)
           .onSuccess { notifyUser("Sanatçı duvarına gönderildi") }
           .onFailure { notifyUser(it.localizedMessage ?: "Gönderilemedi") }
       } else {
@@ -1811,7 +2082,8 @@ class VizyonMainViewModel(
     val myHandle = me?.handle?.ifBlank { "@vizyon" } ?: "@vizyon"
     val myAvatar = resolvedCurrentUserAvatar()
 
-    if (currentUserId.isNullOrBlank()) {
+    val uid = currentUserId
+    if (uid.isNullOrBlank()) {
       viewModelScope.launch {
         if (isFollowing) {
           localLibraryDao.deleteFollowing(targetId)
@@ -1838,7 +2110,7 @@ class VizyonMainViewModel(
       }
       viewModelScope.launch {
         firestoreRepo.sendFollowRequest(
-          requesterId = currentUserId,
+          requesterId = uid,
           requesterName = myName,
           requesterHandle = myHandle,
           requesterAvatarUrl = myAvatar,
@@ -1847,14 +2119,14 @@ class VizyonMainViewModel(
           notifyUser("${target.displayName} kullanıcısına takip isteği gönderildi.")
           firestoreRepo.sendNotification(
             recipientUserId = targetId,
-            senderId = currentUserId,
+            senderId = uid,
             senderName = myName,
             senderHandle = myHandle,
             senderAvatarUrl = myAvatar,
             type = NotificationType.FOLLOW_REQUEST,
             message = "Sana takip isteği gönderdi.",
             targetType = "REQUESTS",
-            targetId = currentUserId
+            targetId = uid
           )
         }.onFailure {
           notifyUser(it.localizedMessage ?: "Takip isteği gönderilemedi.")
@@ -1866,7 +2138,7 @@ class VizyonMainViewModel(
     viewModelScope.launch {
       firestoreRepo
         .toggleFollowListener(
-          userId = currentUserId,
+          userId = uid,
           followerName = myName,
           followerHandle = myHandle,
           followerAvatarUrl = myAvatar,
@@ -1878,14 +2150,14 @@ class VizyonMainViewModel(
           if (!isFollowing) {
             firestoreRepo.sendNotification(
               recipientUserId = targetId,
-              senderId = currentUserId,
+              senderId = uid,
               senderName = myName,
               senderHandle = myHandle,
               senderAvatarUrl = myAvatar,
               type = NotificationType.FOLLOW,
               message = "Seni takip etmeye başladı!",
               targetType = "PROFILE",
-              targetId = currentUserId
+              targetId = uid
             )
           }
         }
@@ -1901,7 +2173,8 @@ class VizyonMainViewModel(
   ) {
     if (targetUserId.isBlank()) return
     val safeTarget = sanitizeFirestoreId(targetUserId)
-    if (safeTarget == currentUserId || safeTarget == "local") {
+    val uid = currentUserId
+    if (safeTarget == uid || safeTarget == "local") {
       notifyUser("Kendini engelleyemezsin.")
       return
     }
@@ -1913,14 +2186,14 @@ class VizyonMainViewModel(
       _activeChatPeer.value = null
     }
     appContext?.let { ctx ->
-      val uidKey = currentUserId ?: "guest"
+      val uidKey = uid ?: "guest"
       NotificationDispatchGuard.setBlockedUserIds(ctx, uidKey, currentBlockedIdSet() + safeTarget)
       VizyonNotificationHelper.cancelNotificationsForSender(ctx, safeTarget)
     }
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      if (!uid.isNullOrBlank()) {
         firestoreRepo.blockUser(
-          userId = currentUserId,
+          userId = uid,
           targetUserId = safeTarget,
           targetName = targetName,
           targetHandle = targetHandle,
@@ -1930,7 +2203,7 @@ class VizyonMainViewModel(
           if (following.any { it.targetUserId == safeTarget || it.id == safeTarget }) {
             val stub = PublicProfile(id = safeTarget, userId = safeTarget, displayName = targetName, handle = targetHandle)
             firestoreRepo.toggleFollowListener(
-              userId = currentUserId,
+              userId = uid,
               followerName = "",
               followerHandle = "",
               followerAvatarUrl = "",
@@ -1960,9 +2233,10 @@ class VizyonMainViewModel(
   fun unblockUser(blockedUserId: String) {
     if (blockedUserId.isBlank()) return
     val safeTarget = sanitizeFirestoreId(blockedUserId)
+    val uid = currentUserId
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
-        firestoreRepo.unblockUser(currentUserId, safeTarget)
+      if (!uid.isNullOrBlank()) {
+        firestoreRepo.unblockUser(uid, safeTarget)
           .onSuccess { notifyUser("Kullanıcı engeli kaldırıldı.") }
           .onFailure { notifyUser(it.localizedMessage ?: "Engel kaldırılamadı") }
       } else {
@@ -1981,14 +2255,15 @@ class VizyonMainViewModel(
   ) {
     if (targetUserId.isBlank()) return
     val safeTargetUser = sanitizeFirestoreId(targetUserId)
-    if (safeTargetUser == currentUserId) {
+    val uid = currentUserId
+    if (safeTargetUser == uid) {
       notifyUser("Kendi hesabını şikayet edemezsin.")
       return
     }
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      if (!uid.isNullOrBlank()) {
         firestoreRepo.submitUserReport(
-          reporterId = currentUserId,
+          reporterId = uid,
           targetUserId = safeTargetUser,
           targetType = targetType,
           targetId = targetId,
@@ -2015,7 +2290,8 @@ class VizyonMainViewModel(
     val rawPeerId = peer.userId.ifBlank { peer.id }
     if (rawPeerId.isBlank()) return
     val safePeerId = sanitizeFirestoreId(rawPeerId)
-    if (safePeerId == currentUserId || safePeerId == "local") {
+    val uid = currentUserId
+    if (safePeerId == uid || safePeerId == "local") {
       notifyUser("Kendine mesaj isteği gönderemezsin.")
       return
     }
@@ -2023,7 +2299,7 @@ class VizyonMainViewModel(
       notifyUser("Engellenen kullanıcıya mesaj isteği gönderilemez.")
       return
     }
-    if (currentUserId.isNullOrBlank()) {
+    if (uid.isNullOrBlank()) {
       notifyUser("Mesaj isteği göndermek için Google hesabınla oturum açmalısın.")
       return
     }
@@ -2032,13 +2308,13 @@ class VizyonMainViewModel(
     val myHandle = me?.handle?.ifBlank { "@vizyon" } ?: "@vizyon"
     val myAvatar = resolvedCurrentUserAvatar()
     viewModelScope.launch {
-      if (firestoreRepo.isBlockedByPeer(currentUserId, safePeerId)) {
+      if (firestoreRepo.isBlockedByPeer(uid, safePeerId)) {
         notifyUser("Bu kişi tarafından engellendiniz.")
         return@launch
       }
       StudioSoundEngine.playMessageSendChime(appContext)
       firestoreRepo.sendMessageRequest(
-        requesterId = currentUserId,
+        requesterId = uid,
         requesterName = myName,
         requesterHandle = myHandle,
         requesterAvatarUrl = myAvatar,
@@ -2051,7 +2327,7 @@ class VizyonMainViewModel(
         notifyUser("${peer.displayName} kullanıcısına mesaj isteği gönderildi!")
         firestoreRepo.sendNotification(
           recipientUserId = safePeerId,
-          senderId = currentUserId,
+          senderId = uid,
           senderName = myName,
           senderHandle = myHandle,
           senderAvatarUrl = myAvatar,
@@ -2060,8 +2336,10 @@ class VizyonMainViewModel(
             if (messageType == DirectMessageType.VOICE) "Sana sesli mesaj isteği gönderdi."
             else previewText.trim().ifBlank { "Sana mesaj isteği gönderdi." }.take(120),
           targetType = "REQUESTS",
-          targetId = currentUserId
-        )
+          targetId = uid
+        ).onFailure { err ->
+          Log.w(TAG, "MessageRequest notification write failed for peer=$safePeerId", err)
+        }
       }.onFailure {
         notifyUser(it.localizedMessage ?: "Mesaj isteği gönderilemedi.")
       }
@@ -2183,6 +2461,7 @@ class VizyonMainViewModel(
       return
     }
     _activeChatPeer.value = peer
+    markActiveChatRead(safePeerId)
   }
 
   fun openDirectChatById(userId: String) {
@@ -2209,6 +2488,7 @@ class VizyonMainViewModel(
           }
         ?: PublicProfile(id = safeId, userId = safeId, displayName = "Dinleyici", handle = "@vizyon")
     _activeChatPeer.value = found
+    markActiveChatRead(safeId)
   }
 
   fun closeDirectChat() {
@@ -2219,6 +2499,176 @@ class VizyonMainViewModel(
     val followingIds = (followingState.value as? UiState.Success)?.data?.map { it.targetUserId }.orEmpty()
     val followerIds = (followersState.value as? UiState.Success)?.data?.map { it.targetUserId }.orEmpty()
     return peerId in followingIds || peerId in followerIds
+  }
+
+  fun sendStickerMessage(stickerId: String) {
+    val peer = _activeChatPeer.value ?: return
+    val rawPeerId = peer.userId.ifBlank { peer.id }
+    if (rawPeerId.isBlank()) return
+    val peerId = sanitizeFirestoreId(rawPeerId)
+    if (peerId in currentBlockedIdSet() || isBlockedByActivePeerState.value) {
+      notifyUser("Engellenen kullanıcıya çıkartma gönderilemez.")
+      return
+    }
+    val sticker = StickerCatalog.find(stickerId) ?: return
+    val me = (userProfileState.value as? UiState.Success)?.data
+    val myName = me?.displayName?.ifBlank { "Vizyon Dinleyicisi" } ?: "Vizyon Dinleyicisi"
+    val myHandle = me?.handle?.ifBlank { "@vizyon" } ?: "@vizyon"
+    val myAvatar = resolvedCurrentUserAvatar()
+    val selfUid = currentUserId ?: "local"
+    val chatId = buildDirectChatId(selfUid, peerId)
+    val msgId = sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
+
+    viewModelScope.launch {
+      val activeUid = currentUserId.takeIf { !it.isNullOrBlank() } ?: firestoreRepo.currentUserIdOrNull()
+      appContext?.let { ctx ->
+        val uid = activeUid ?: "local"
+        VizyonChatHideHelper.unhideChatThread(ctx, uid, peerId)
+        _chatHideTrigger.value = System.currentTimeMillis()
+      }
+      if (activeUid != null) {
+        if (firestoreRepo.isBlockedByPeer(activeUid, peerId)) {
+          notifyUser("Bu kişi tarafından engellendiniz.")
+          return@launch
+        }
+        val optimisticMsg =
+          DirectChatMessage(
+            id = msgId,
+            chatId = chatId,
+            participantIds = listOf(activeUid, peerId).sorted(),
+            senderId = activeUid,
+            senderName = myName,
+            senderHandle = myHandle,
+            senderAvatarUrl = myAvatar,
+            text = "[Çıkartma]",
+            messageType = DirectMessageType.STICKER.name,
+            stickerId = sticker.id,
+            createdAt = Timestamp.now(),
+            updatedAt = Timestamp.now()
+          )
+        _optimisticChatMessages.value = _optimisticChatMessages.value + optimisticMsg
+        StudioSoundEngine.playMessageSendChime(appContext)
+        firestoreRepo.sendDirectMessage(
+          senderId = activeUid,
+          senderName = myName,
+          senderHandle = myHandle,
+          senderAvatarUrl = myAvatar,
+          peer = peer,
+          text = "[Çıkartma]",
+          messageType = DirectMessageType.STICKER,
+          stickerId = sticker.id,
+          messageId = msgId
+        ).onFailure {
+          _optimisticChatMessages.value = _optimisticChatMessages.value.filterNot { m -> m.id == msgId }
+          notifyUser(it.localizedMessage ?: "Çıkartma gönderilemedi")
+        }
+      }
+    }
+  }
+
+  fun sendStoryReply(story: MusicStoryItem, replyText: String) {
+    val cleanText = replyText.trim().take(400)
+    if (cleanText.isBlank()) return
+    val authorId = sanitizeFirestoreId(story.userId)
+    if (authorId.isBlank()) return
+    val selfUid = currentUserId ?: "local"
+    if (authorId == selfUid) {
+      notifyUser("Kendi hikayene yanıt gönderemezsin.")
+      return
+    }
+    val authorPeer = PublicProfile(
+      userId = authorId,
+      id = authorId,
+      displayName = story.userName.ifBlank { "Vizyon Dinleyicisi" },
+      handle = story.userHandle.ifBlank { "@vizyon" },
+      photoUrl = story.userAvatarUrl,
+      chatPrivacy = "PUBLIC"
+    )
+    val me = (userProfileState.value as? UiState.Success)?.data
+    val myName = me?.displayName?.ifBlank { "Vizyon Dinleyicisi" } ?: "Vizyon Dinleyicisi"
+    val myHandle = me?.handle?.ifBlank { "@vizyon" } ?: "@vizyon"
+    val myAvatar = resolvedCurrentUserAvatar()
+    val chatId = buildDirectChatId(selfUid, authorId)
+    val msgId = sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
+
+    viewModelScope.launch {
+      val activeUid = currentUserId.takeIf { !it.isNullOrBlank() } ?: firestoreRepo.currentUserIdOrNull()
+      appContext?.let { ctx ->
+        val uid = activeUid ?: "local"
+        VizyonChatHideHelper.unhideChatThread(ctx, uid, authorId)
+        _chatHideTrigger.value = System.currentTimeMillis()
+      }
+      if (activeUid != null) {
+        val optimisticMsg = DirectChatMessage(
+          id = msgId,
+          chatId = chatId,
+          participantIds = listOf(activeUid, authorId).sorted(),
+          senderId = activeUid,
+          senderName = myName,
+          senderHandle = myHandle,
+          senderAvatarUrl = myAvatar,
+          text = cleanText,
+          messageType = DirectMessageType.STORY_REPLY.name,
+          storyId = story.id,
+          storyOwnerId = story.userId,
+          storyOwnerName = story.userName,
+          storyTheme = story.cardTheme,
+          storyNote = story.note,
+          trackTitle = story.trackTitle,
+          artistName = story.artistName,
+          albumArtUrl = story.albumArtUrl,
+          createdAt = Timestamp.now(),
+          updatedAt = Timestamp.now()
+        )
+        _optimisticChatMessages.value = _optimisticChatMessages.value + optimisticMsg
+        StudioSoundEngine.playMessageSendChime(appContext)
+        firestoreRepo.sendDirectMessage(
+          senderId = activeUid,
+          senderName = myName,
+          senderHandle = myHandle,
+          senderAvatarUrl = myAvatar,
+          peer = authorPeer,
+          text = cleanText,
+          messageType = DirectMessageType.STORY_REPLY,
+          storyId = story.id,
+          storyOwnerId = story.userId,
+          storyOwnerName = story.userName,
+          storyTheme = story.cardTheme,
+          storyNote = story.note,
+          messageId = msgId
+        ).onFailure {
+          _optimisticChatMessages.value = _optimisticChatMessages.value.filterNot { m -> m.id == msgId }
+          notifyUser(it.localizedMessage ?: "Hikaye yanıtı gönderilemedi")
+        }
+      }
+    }
+  }
+
+  fun toggleStoryLike(story: MusicStoryItem) {
+    val profile = (userProfileState.value as? UiState.Success)?.data
+    val publicProfile = PublicProfile(
+      userId = profile?.userId?.ifBlank { currentUserId.orEmpty() } ?: currentUserId.orEmpty(),
+      displayName = profile?.displayName?.ifBlank { "Vizyon Dinleyicisi" } ?: "Vizyon Dinleyicisi",
+      handle = profile?.handle?.ifBlank { "@vizyon" } ?: "@vizyon",
+      photoUrl = profile?.photoUrl?.ifBlank { resolvedCurrentUserAvatar() } ?: resolvedCurrentUserAvatar()
+    )
+    viewModelScope.launch {
+      firestoreRepo.toggleStoryLike(story, publicProfile)
+        .onSuccess { liked ->
+          notifyUser(if (liked) "Hikaye beğenildi ❤️" else "Hikaye beğenisi kaldırıldı")
+        }
+        .onFailure { notifyUser(it.localizedMessage ?: "İşlem başarısız") }
+    }
+  }
+
+  fun toggleMessageReaction(message: DirectChatMessage, emoji: String) {
+    val chatId = message.chatId
+    val messageId = message.id
+    if (chatId.isBlank() || messageId.isBlank()) return
+    viewModelScope.launch {
+      firestoreRepo.toggleMessageReaction(chatId, messageId, emoji)
+        .onFailure { notifyUser(it.localizedMessage ?: "Tepki eklenemedi") }
+    }
   }
 
   fun sendDirectMessage(text: String, attachedTrack: MusicTrack? = null) {
@@ -2257,8 +2707,14 @@ class VizyonMainViewModel(
     val msgId = sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
 
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
-        if (firestoreRepo.isBlockedByPeer(currentUserId, peerId)) {
+      val activeUid = currentUserId.takeIf { !it.isNullOrBlank() } ?: firestoreRepo.currentUserIdOrNull()
+      appContext?.let { ctx ->
+        val uid = activeUid ?: "local"
+        VizyonChatHideHelper.unhideChatThread(ctx, uid, peerId)
+        _chatHideTrigger.value = System.currentTimeMillis()
+      }
+      if (activeUid != null) {
+        if (firestoreRepo.isBlockedByPeer(activeUid, peerId)) {
           notifyUser("Bu kişi tarafından engellendiniz.")
           return@launch
         }
@@ -2266,8 +2722,8 @@ class VizyonMainViewModel(
           DirectChatMessage(
             id = msgId,
             chatId = chatId,
-            participantIds = listOf(selfUid, peerId).sorted(),
-            senderId = selfUid,
+            participantIds = listOf(activeUid, peerId).sorted(),
+            senderId = activeUid,
             senderName = myName,
             senderHandle = myHandle,
             senderAvatarUrl = myAvatar,
@@ -2286,7 +2742,7 @@ class VizyonMainViewModel(
         StudioSoundEngine.playMessageSendChime(appContext)
         firestoreRepo
           .sendDirectMessage(
-            senderId = currentUserId,
+            senderId = activeUid,
             senderName = myName,
             senderHandle = myHandle,
             senderAvatarUrl = myAvatar,
@@ -2298,7 +2754,7 @@ class VizyonMainViewModel(
           .onSuccess {
             firestoreRepo.sendNotification(
               recipientUserId = peerId,
-              senderId = currentUserId,
+              senderId = activeUid,
               senderName = myName,
               senderHandle = myHandle,
               senderAvatarUrl = myAvatar,
@@ -2307,8 +2763,10 @@ class VizyonMainViewModel(
               trackTitle = attachedTrack?.title.orEmpty(),
               message = cleanText.take(120),
               targetType = "CHAT",
-              targetId = currentUserId
-            )
+              targetId = activeUid
+            ).onFailure { err ->
+              Log.w(TAG, "DirectMessage notification write failed for peer=$peerId", err)
+            }
           }
           .onFailure {
             _optimisticChatMessages.value = _optimisticChatMessages.value.filterNot { m -> m.id == msgId }
@@ -2379,8 +2837,14 @@ class VizyonMainViewModel(
     val msgId = sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
 
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
-        if (firestoreRepo.isBlockedByPeer(currentUserId, peerId)) {
+      val activeUid = currentUserId.takeIf { !it.isNullOrBlank() } ?: firestoreRepo.currentUserIdOrNull()
+      appContext?.let { ctx ->
+        val uid = activeUid ?: "local"
+        VizyonChatHideHelper.unhideChatThread(ctx, uid, peerId)
+        _chatHideTrigger.value = System.currentTimeMillis()
+      }
+      if (activeUid != null) {
+        if (firestoreRepo.isBlockedByPeer(activeUid, peerId)) {
           notifyUser("Bu kişi tarafından engellendiniz.")
           return@launch
         }
@@ -2388,8 +2852,8 @@ class VizyonMainViewModel(
           DirectChatMessage(
             id = msgId,
             chatId = chatId,
-            participantIds = listOf(selfUid, peerId).sorted(),
-            senderId = selfUid,
+            participantIds = listOf(activeUid, peerId).sorted(),
+            senderId = activeUid,
             senderName = myName,
             senderHandle = myHandle,
             senderAvatarUrl = myAvatar,
@@ -2408,7 +2872,7 @@ class VizyonMainViewModel(
         StudioSoundEngine.playMessageSendChime(appContext)
         firestoreRepo
           .sendDirectMessage(
-            senderId = currentUserId,
+            senderId = activeUid,
             senderName = myName,
             senderHandle = myHandle,
             senderAvatarUrl = myAvatar,
@@ -2422,7 +2886,7 @@ class VizyonMainViewModel(
             notifyUser("${peer.displayName} adlı dinleyiciye şarkı gönderildi!")
             firestoreRepo.sendNotification(
               recipientUserId = peerId,
-              senderId = currentUserId,
+              senderId = activeUid,
               senderName = myName,
               senderHandle = myHandle,
               senderAvatarUrl = myAvatar,
@@ -2431,8 +2895,10 @@ class VizyonMainViewModel(
               trackTitle = track.title,
               message = cleanText.take(120),
               targetType = "CHAT",
-              targetId = currentUserId
-            )
+              targetId = activeUid
+            ).onFailure { err ->
+              Log.w(TAG, "Track DM notification write failed for peer=$peerId", err)
+            }
           }
           .onFailure {
             _optimisticChatMessages.value = _optimisticChatMessages.value.filterNot { m -> m.id == msgId }
@@ -2506,8 +2972,14 @@ class VizyonMainViewModel(
     val msgId = sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
 
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
-        if (firestoreRepo.isBlockedByPeer(currentUserId, peerId)) {
+      val activeUid = currentUserId.takeIf { !it.isNullOrBlank() } ?: firestoreRepo.currentUserIdOrNull()
+      appContext?.let { ctx ->
+        val uid = activeUid ?: "local"
+        VizyonChatHideHelper.unhideChatThread(ctx, uid, peerId)
+        _chatHideTrigger.value = System.currentTimeMillis()
+      }
+      if (activeUid != null) {
+        if (firestoreRepo.isBlockedByPeer(activeUid, peerId)) {
           notifyUser("Bu kişi tarafından engellendiniz.")
           return@launch
         }
@@ -2515,8 +2987,8 @@ class VizyonMainViewModel(
           DirectChatMessage(
             id = msgId,
             chatId = chatId,
-            participantIds = listOf(selfUid, peerId).sorted(),
-            senderId = selfUid,
+            participantIds = listOf(activeUid, peerId).sorted(),
+            senderId = activeUid,
             senderName = myName,
             senderHandle = myHandle,
             senderAvatarUrl = myAvatar,
@@ -2531,7 +3003,7 @@ class VizyonMainViewModel(
         StudioSoundEngine.playMessageSendChime(appContext)
         firestoreRepo
           .sendDirectMessage(
-            senderId = currentUserId,
+            senderId = activeUid,
             senderName = myName,
             senderHandle = myHandle,
             senderAvatarUrl = myAvatar,
@@ -2545,15 +3017,17 @@ class VizyonMainViewModel(
           .onSuccess {
             firestoreRepo.sendNotification(
               recipientUserId = peerId,
-              senderId = currentUserId,
+              senderId = activeUid,
               senderName = myName,
               senderHandle = myHandle,
               senderAvatarUrl = myAvatar,
               type = NotificationType.VOICE_MESSAGE,
               message = cleanText.take(120),
               targetType = "CHAT",
-              targetId = currentUserId
-            )
+              targetId = activeUid
+            ).onFailure { err ->
+              Log.w(TAG, "Voice DM notification write failed for peer=$peerId", err)
+            }
           }
           .onFailure {
             _optimisticChatMessages.value = _optimisticChatMessages.value.filterNot { m -> m.id == msgId }
@@ -2595,16 +3069,12 @@ class VizyonMainViewModel(
       _activeChatPeer.value = null
     }
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
-        val chatId = buildDirectChatId(currentUserId, safePeerId)
-        firestoreRepo
-          .deleteDirectChatThread(currentUserId, chatId)
-          .onSuccess { notifyUser("Sohbet kalıcı olarak silindi.") }
-          .onFailure { notifyUser(it.localizedMessage ?: "Sohbet silinemedi") }
-      } else {
-        localLibraryDao.deleteDirectMessagesForChat(buildDirectChatId("local", safePeerId))
-        notifyUser("Sohbet kalıcı olarak silindi.")
-      }
+      val ctx = appContext ?: return@launch
+      val uid = currentUserId.takeIf { !it.isNullOrBlank() } ?: "local"
+      VizyonChatHideHelper.hideChatThread(ctx, uid, safePeerId)
+      VizyonNotificationHelper.cancelNotificationsForSender(ctx, safePeerId)
+      _chatHideTrigger.value = System.currentTimeMillis()
+      notifyUser("Sohbet sizden gizlendi (karşı tarafta kalır).")
     }
   }
 
@@ -2614,16 +3084,103 @@ class VizyonMainViewModel(
     val safeMsgId = sanitizeFirestoreId(messageId)
     if (safePeerId.isBlank() || safeMsgId.isBlank()) return
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
-        val chatId = buildDirectChatId(currentUserId, safePeerId)
-        firestoreRepo
-          .deleteDirectMessage(currentUserId, chatId, safeMsgId)
-          .onSuccess { notifyUser("Mesaj silindi.") }
-          .onFailure { notifyUser(it.localizedMessage ?: "Mesaj silinemedi") }
-      } else {
-        localLibraryDao.deleteDirectMessageById(safeMsgId)
-        notifyUser("Mesaj silindi.")
+      val ctx = appContext ?: return@launch
+      val uid = currentUserId.takeIf { !it.isNullOrBlank() } ?: "local"
+      VizyonChatHideHelper.hideMessage(ctx, uid, safeMsgId)
+      _chatHideTrigger.value = System.currentTimeMillis()
+      notifyUser("Mesaj sizden silindi.")
+    }
+  }
+
+  fun deleteDirectMessageForEveryone(peerId: String, messageId: String) {
+    if (peerId.isBlank() || messageId.isBlank()) return
+    val safePeerId = sanitizeFirestoreId(peerId)
+    val safeMsgId = sanitizeFirestoreId(messageId)
+    if (safePeerId.isBlank() || safeMsgId.isBlank()) return
+    val nowMs = System.currentTimeMillis()
+    val tombstoneText = "Bu mesaj herkes için silindi"
+
+    _optimisticChatMessages.value =
+      _optimisticChatMessages.value.map { msg ->
+        if (msg.id == safeMsgId) {
+          msg.copy(
+            deletedForEveryone = true,
+            deletedAtMillis = nowMs,
+            text = tombstoneText,
+            messageType = DirectMessageType.TEXT.name,
+            audioBase64 = "",
+            audioDurationMs = 0L,
+            trackId = "",
+            trackTitle = "",
+            artistName = "",
+            albumArtUrl = "",
+            youtubeVideoId = ""
+          )
+        } else msg
       }
+
+    viewModelScope.launch {
+      val activeUid = currentUserId.takeIf { !it.isNullOrBlank() } ?: firestoreRepo.currentUserIdOrNull()
+      if (!activeUid.isNullOrBlank()) {
+        val chatId = buildDirectChatId(activeUid, safePeerId)
+        firestoreRepo.deleteDirectMessageForEveryone(activeUid, chatId, safeMsgId)
+          .onSuccess { notifyUser("Mesaj herkes için silindi.") }
+          .onFailure { notifyUser(it.localizedMessage ?: "Mesaj herkes için silinemedi.") }
+      } else {
+        localLibraryDao.markDirectMessageDeletedForEveryone(safeMsgId, nowMs)
+        notifyUser("Mesaj herkes için silindi.")
+      }
+    }
+  }
+
+  fun removePlaybackHistoryItem(trackId: String) {
+    val safeId = sanitizeFirestoreId(trackId)
+    if (safeId.isBlank()) return
+    viewModelScope.launch {
+      localLibraryDao.deletePlaybackHistoryItem(safeId)
+      notifyUser("Parça geçmişten kaldırıldı.")
+    }
+  }
+
+  fun clearPlaybackHistory() {
+    viewModelScope.launch {
+      localLibraryDao.deleteAllPlaybackHistory()
+      notifyUser("Dinleme geçmişi temizlendi.")
+    }
+  }
+
+  private suspend fun recordTrackInLocalHistory(
+    track: MusicTrack,
+    countNewPlay: Boolean = true
+  ) {
+    val safeId = sanitizeFirestoreId(track.trackId)
+    if (safeId.isBlank()) return
+    val now = System.currentTimeMillis()
+    val isDuplicateBurst =
+      lastHistoryRecordedTrackId == safeId && (now - lastHistoryRecordedAtMs) < 10_000L
+    val shouldIncrement = countNewPlay && !isDuplicateBurst
+    lastHistoryRecordedTrackId = safeId
+    lastHistoryRecordedAtMs = now
+    runCatching {
+      val existing = localLibraryDao.getPlaybackHistoryItem(safeId)
+      localLibraryDao.upsertPlaybackHistory(
+        LocalPlaybackHistoryEntity(
+          trackId = safeId,
+          title = track.title.ifBlank { existing?.title ?: "Parça" },
+          artistId = sanitizeFirestoreId(track.artistId).ifBlank { existing?.artistId.orEmpty() },
+          artistName = track.artistName.ifBlank { existing?.artistName ?: "Sanatçı" },
+          albumName = track.albumName.ifBlank { existing?.albumName.orEmpty() },
+          artworkUrl = track.artworkUrl.ifBlank { existing?.artworkUrl.orEmpty() },
+          youtubeVideoId = track.youtubeVideoId.ifBlank { existing?.youtubeVideoId.orEmpty() },
+          durationMs = if (track.durationMs > 0L) track.durationMs else (existing?.durationMs ?: 0L),
+          source = track.source.name,
+          categoryTag = track.categoryTag.ifBlank { existing?.categoryTag ?: "Trendler" },
+          playedAtMs = now,
+          playCount =
+            if (shouldIncrement) (existing?.playCount ?: 0) + 1
+            else (existing?.playCount ?: 1).coerceAtLeast(1)
+        )
+      )
     }
   }
 
@@ -2679,10 +3236,11 @@ class VizyonMainViewModel(
     val userHandle = profile?.handle?.ifBlank { "@vizyon" } ?: "@vizyon"
     val avatar = resolvedCurrentUserAvatar()
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
           .publishActivity(
-            userId = currentUserId,
+            userId = uid,
             userName = userName,
             userHandle = userHandle,
             userAvatarUrl = avatar,
@@ -2730,11 +3288,12 @@ class VizyonMainViewModel(
     val myHandle = me?.handle?.ifBlank { "@vizyon" } ?: "@vizyon"
     val myAvatar = resolvedCurrentUserAvatar()
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
           .toggleLikeActivityItem(
             activityId = safeId,
-            userId = currentUserId,
+            userId = uid,
             userName = myName,
             userHandle = myHandle,
             userAvatarUrl = myAvatar
@@ -2743,10 +3302,10 @@ class VizyonMainViewModel(
             _likedActivityIdsInSession.value =
               if (nowLiked) _likedActivityIdsInSession.value + safeId
               else _likedActivityIdsInSession.value - safeId
-            if (nowLiked && item.userId.isNotBlank() && item.userId != currentUserId) {
+            if (nowLiked && item.userId.isNotBlank() && item.userId != uid) {
               firestoreRepo.sendNotification(
                 recipientUserId = item.userId,
-                senderId = currentUserId,
+                senderId = uid,
                 senderName = myName,
                 senderHandle = myHandle,
                 senderAvatarUrl = myAvatar,
@@ -2783,21 +3342,22 @@ class VizyonMainViewModel(
     val myHandle = me?.handle?.ifBlank { "@vizyon" } ?: "@vizyon"
     val myAvatar = resolvedCurrentUserAvatar()
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
           .addActivityComment(
             activityId = activity.id,
-            userId = currentUserId,
+            userId = uid,
             userName = myName,
             userHandle = myHandle,
             userAvatarUrl = myAvatar,
             text = cleanText
           )
           .onSuccess {
-            if (activity.userId.isNotBlank() && activity.userId != currentUserId) {
+            if (activity.userId.isNotBlank() && activity.userId != uid) {
               firestoreRepo.sendNotification(
                 recipientUserId = activity.userId,
-                senderId = currentUserId,
+                senderId = uid,
                 senderName = myName,
                 senderHandle = myHandle,
                 senderAvatarUrl = myAvatar,
@@ -2835,11 +3395,12 @@ class VizyonMainViewModel(
     val myAvatar = resolvedCurrentUserAvatar()
     val cleanNote = quoteNote.trim().take(240)
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
         firestoreRepo
           .repostActivityItem(
             original = original,
-            userId = currentUserId,
+            userId = uid,
             userName = myName,
             userHandle = myHandle,
             userAvatarUrl = myAvatar,
@@ -2847,10 +3408,10 @@ class VizyonMainViewModel(
           )
           .onSuccess {
             notifyUser("Akışında yeniden paylaşıldı!")
-            if (original.userId.isNotBlank() && original.userId != currentUserId) {
+            if (original.userId.isNotBlank() && original.userId != uid) {
               firestoreRepo.sendNotification(
                 recipientUserId = original.userId,
-                senderId = currentUserId,
+                senderId = uid,
                 senderName = myName,
                 senderHandle = myHandle,
                 senderAvatarUrl = myAvatar,
@@ -2919,12 +3480,14 @@ class VizyonMainViewModel(
     val cfg = appearanceState.value
     val profile = (userProfileState.value as? UiState.Success)?.data
     val shareAllowed = cfg.shareListeningActivity && (profile?.shareActivity ?: true)
-    if (!shareAllowed) return
 
     viewModelScope.launch {
+      recordTrackInLocalHistory(track)
+      if (!shareAllowed) return@launch
       val updatedRecent = appearancePrefs.recordRecentTrack(track)
-      if (!currentUserId.isNullOrBlank()) {
-        firestoreRepo.updateLiveListeningStatus(currentUserId, track, updatedRecent)
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
+        firestoreRepo.updateLiveListeningStatus(uid, track, updatedRecent)
       }
     }
   }
@@ -3020,7 +3583,7 @@ class VizyonMainViewModel(
             NotificationType.FOLLOW ->
               if (notification.senderId.isNotBlank()) NotificationDeepLinkTarget.OpenListenerProfile(notification.senderId)
               else NotificationDeepLinkTarget.OpenFeed
-            NotificationType.STORY ->
+            NotificationType.STORY, NotificationType.STORY_LIKE ->
               if (notification.targetId.isNotBlank()) NotificationDeepLinkTarget.OpenStory(notification.targetId, notification.trackId)
               else NotificationDeepLinkTarget.OpenFeed
             NotificationType.COMMENT, NotificationType.REPOST, NotificationType.LIKE ->
@@ -3101,16 +3664,170 @@ class VizyonMainViewModel(
     }
   }
 
+  fun handleNotificationReply(notification: UserNotification) {
+    if (notification.id.isNotBlank()) {
+      markNotificationRead(notification.id)
+    }
+    val peerId =
+      when {
+        notification.targetType.equals("CHAT", ignoreCase = true) && notification.targetId.isNotBlank() ->
+          notification.targetId
+        notification.senderId.isNotBlank() -> notification.senderId
+        else -> ""
+      }
+    if (peerId.isNotBlank()) {
+      _pendingDeepLink.value = NotificationDeepLinkTarget.OpenChat(peerId)
+    } else {
+      handleNotificationTap(notification)
+    }
+  }
+
   fun consumePendingDeepLink() {
     _pendingDeepLink.value = null
   }
 
+  suspend fun sendQuickReplyFromPanel(
+    notification: UserNotification,
+    replyText: String,
+    groupedNotificationIds: List<String> = listOf(notification.id)
+  ): Result<Unit> {
+    val cleanReply = replyText.trim().take(600)
+    if (cleanReply.isBlank()) {
+      notifyUser("Lütfen bir yanıt yaz.")
+      return Result.failure(IllegalArgumentException("Boş yanıt gönderilemez."))
+    }
+    val rawPeerId =
+      when {
+        notification.targetType.equals("CHAT", ignoreCase = true) && notification.targetId.isNotBlank() ->
+          notification.targetId
+        notification.senderId.isNotBlank() -> notification.senderId
+        else -> ""
+      }
+    val peerId = sanitizeFirestoreId(rawPeerId)
+    if (peerId.isBlank() || peerId == "vizyon_channel_probe") {
+      markNotificationsReadBatch(groupedNotificationIds)
+      notifyUser("Önizleme yanıtı kaydedildi.")
+      return Result.success(Unit)
+    }
+    if (peerId in currentBlockedIdSet()) {
+      notifyUser("Engellenen kullanıcıya mesaj gönderilemez.")
+      return Result.failure(IllegalStateException("Engellenen kullanıcı"))
+    }
+    val activeUid = currentUserId.takeIf { !it.isNullOrBlank() } ?: firestoreRepo.currentUserIdOrNull()
+    if (activeUid.isNullOrBlank()) {
+      notifyUser("Mesaj yanıtlamak için Google hesabınla oturum açmalısın.")
+      return Result.failure(IllegalStateException("Oturum gerekli"))
+    }
+    if (peerId == activeUid) {
+      markNotificationsReadBatch(groupedNotificationIds)
+      return Result.success(Unit)
+    }
+    if (firestoreRepo.isBlockedByPeer(activeUid, peerId)) {
+      notifyUser("Bu kişi tarafından engellendiniz.")
+      return Result.failure(IllegalStateException("Engellendiniz"))
+    }
+
+    val cachedPeer =
+      ((publicListenersState.value as? UiState.Success)?.data.orEmpty())
+        .firstOrNull { sanitizeFirestoreId(it.userId.ifBlank { it.id }) == peerId }
+    val resolvedPeer =
+      cachedPeer
+        ?: firestoreRepo.fetchPublicProfileOnce(peerId).getOrNull()
+        ?: PublicProfile(
+          id = peerId,
+          userId = peerId,
+          displayName = VizyonNotificationHelper.cleanDisplayNameOnly(notification.senderName),
+          handle = notification.senderHandle.ifBlank { "@vizyon" },
+          photoUrl = notification.senderAvatarUrl
+        )
+    if (ChatPrivacy.fromRaw(resolvedPeer.chatPrivacy) == ChatPrivacy.FOLLOWERS_ONLY && !isConnectedWithPeer(peerId)) {
+      sendMessageRequest(peer = resolvedPeer, previewText = cleanReply, messageType = DirectMessageType.TEXT)
+      markNotificationsReadBatch(groupedNotificationIds)
+      return Result.success(Unit)
+    }
+
+    val me = (userProfileState.value as? UiState.Success)?.data
+    val myName = me?.displayName?.ifBlank { "Vizyon Dinleyicisi" } ?: "Vizyon Dinleyicisi"
+    val myHandle = me?.handle?.ifBlank { "@vizyon" } ?: "@vizyon"
+    val myAvatar = resolvedCurrentUserAvatar()
+    val msgId = sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
+
+    StudioSoundEngine.playMessageSendChime(appContext)
+    val sendRes =
+      firestoreRepo.sendDirectMessage(
+        senderId = activeUid,
+        senderName = myName,
+        senderHandle = myHandle,
+        senderAvatarUrl = myAvatar,
+        peer = resolvedPeer,
+        text = cleanReply,
+        messageId = msgId
+      )
+    return if (sendRes.isSuccess) {
+      appContext?.let { ctx ->
+        VizyonChatHideHelper.unhideChatThread(ctx, activeUid, peerId)
+        _chatHideTrigger.value = System.currentTimeMillis()
+      }
+      firestoreRepo.sendNotification(
+        recipientUserId = peerId,
+        senderId = activeUid,
+        senderName = myName,
+        senderHandle = myHandle,
+        senderAvatarUrl = myAvatar,
+        type = NotificationType.MESSAGE,
+        message = cleanReply.take(120),
+        targetType = "CHAT",
+        targetId = activeUid
+      ).onFailure { err ->
+        Log.w(TAG, "Quick panel reply notification write failed for peer=$peerId", err)
+      }
+      markNotificationsReadBatch(groupedNotificationIds)
+      notifyUser("${resolvedPeer.displayName.ifBlank { "Dinleyici" }} adlı kişiye yanıt gönderildi ✓✓")
+      Result.success(Unit)
+    } else {
+      val err = sendRes.exceptionOrNull()
+      notifyUser(err?.localizedMessage ?: "Yanıt gönderilemedi.")
+      Result.failure(err ?: IllegalStateException("Yanıt gönderilemedi"))
+    }
+  }
+
+  suspend fun saveAndProbeWakeWorker(rawUrl: String): WakeProbeResult {
+    val ctx = appContext
+      ?: return WakeProbeResult(configured = false, ok = false, message = "Uygulama bağlamı bulunamadı.")
+    val normalized = FcmWorkerWakeHelper.normalizeBaseUrl(rawUrl)
+    NotificationDispatchGuard.setCustomFcmWorkerWakeUrl(ctx, normalized)
+    return FcmWorkerWakeHelper.probeAndWakeWorker(ctx, normalized)
+  }
+
   fun markNotificationRead(notificationId: String) {
+    if (notificationId.isBlank()) return
+    markNotificationsReadBatch(listOf(notificationId))
+  }
+
+  fun markNotificationsReadBatch(notificationIds: List<String>) {
+    val cleanIds = notificationIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    if (cleanIds.isEmpty()) return
+    val currentList = (notificationsState.value as? UiState.Success)?.data.orEmpty()
+    val targetNotifs = currentList.filter { it.id in cleanIds }
+    val uid = currentUserId
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
-        firestoreRepo.markNotificationRead(currentUserId, notificationId)
+      if (!uid.isNullOrBlank()) {
+        if (cleanIds.size == 1) {
+          firestoreRepo.markNotificationRead(uid, cleanIds.first())
+        } else {
+          firestoreRepo.markAllNotificationsRead(uid, cleanIds)
+        }
       } else {
-        localLibraryDao.markNotificationRead(notificationId)
+        cleanIds.forEach { id -> localLibraryDao.markNotificationRead(id) }
+      }
+      appContext?.let { ctx ->
+        if (targetNotifs.isNotEmpty()) {
+          targetNotifs.forEach { notif ->
+            VizyonNotificationHelper.cancelSystemNotification(ctx, notif.id, notif)
+          }
+        } else {
+          cleanIds.forEach { id -> VizyonNotificationHelper.cancelSystemNotification(ctx, id, null) }
+        }
       }
     }
   }
@@ -3121,12 +3838,14 @@ class VizyonMainViewModel(
         ?.filter { !it.read }
         ?.map { it.id }
         .orEmpty()
+    val uid = currentUserId
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank() && ids.isNotEmpty()) {
-        firestoreRepo.markAllNotificationsRead(currentUserId, ids)
-      } else if (currentUserId.isNullOrBlank()) {
+      if (!uid.isNullOrBlank() && ids.isNotEmpty()) {
+        firestoreRepo.markAllNotificationsRead(uid, ids)
+      } else if (uid.isNullOrBlank()) {
         localLibraryDao.markAllNotificationsRead()
       }
+      appContext?.let { VizyonNotificationHelper.cancelAllSystemNotifications(it) }
     }
   }
 
@@ -3134,9 +3853,10 @@ class VizyonMainViewModel(
     if (notificationId.isBlank()) return
     val targetNotif =
       (notificationsState.value as? UiState.Success)?.data?.firstOrNull { it.id == notificationId }
+    val uid = currentUserId
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
-        firestoreRepo.deleteNotification(currentUserId, notificationId)
+      if (!uid.isNullOrBlank()) {
+        firestoreRepo.deleteNotification(uid, notificationId)
           .onSuccess {
             appContext?.let { VizyonNotificationHelper.cancelSystemNotification(it, notificationId, targetNotif) }
             notifyUser("Bildirim silindi")
@@ -3157,9 +3877,10 @@ class VizyonMainViewModel(
       (notificationsState.value as? UiState.Success)?.data
         ?.map { it.id }
         .orEmpty()
+    val uid = currentUserId
     viewModelScope.launch {
-      if (!currentUserId.isNullOrBlank()) {
-        firestoreRepo.clearAllNotifications(currentUserId, ids)
+      if (!uid.isNullOrBlank()) {
+        firestoreRepo.clearAllNotifications(uid, ids)
           .onSuccess {
             appContext?.let { VizyonNotificationHelper.cancelAllSystemNotifications(it) }
             notifyUser("Tüm bildirimler temizlendi.")
@@ -3180,8 +3901,9 @@ class VizyonMainViewModel(
       val savedOrCloud = appearancePrefs.savePickedAvatarUri(context, uri)
       if (savedOrCloud != null) {
         val cloudData = appearancePrefs.currentCloudAvatarDataUrl()
-        if (!currentUserId.isNullOrBlank() && cloudData.isNotBlank()) {
-          firestoreRepo.updateCloudBackupFields(currentUserId, mapOf("photoUrl" to cloudData))
+        val uid = currentUserId
+        if (!uid.isNullOrBlank() && cloudData.isNotBlank()) {
+          firestoreRepo.updateCloudBackupFields(uid, mapOf("photoUrl" to cloudData))
         }
         notifyUser("Profil fotoğrafın güncellendi ve bulutla eşitlendi!")
       } else {
@@ -3212,8 +3934,9 @@ class VizyonMainViewModel(
   fun updateRequireFollowApproval(enabled: Boolean) =
     viewModelScope.launch {
       appearancePrefs.updateRequireFollowApproval(enabled)
-      if (!currentUserId.isNullOrBlank()) {
-        firestoreRepo.updateCloudBackupFields(currentUserId, mapOf("requireFollowApproval" to enabled))
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
+        firestoreRepo.updateCloudBackupFields(uid, mapOf("requireFollowApproval" to enabled))
       }
       notifyUser(
         if (enabled) "Yeni takipçiler için onay isteği etkinleştirildi."
@@ -3221,10 +3944,20 @@ class VizyonMainViewModel(
       )
     }
 
-  fun updateUserProfile(displayName: String, handle: String, bio: String, shareActivity: Boolean) {
-    if (currentUserId.isNullOrBlank()) {
+  fun updateUserProfile(
+    displayName: String,
+    handle: String,
+    bio: String,
+    shareActivity: Boolean,
+    requireFollowApproval: Boolean? = null
+  ) {
+    val uid = currentUserId
+    if (uid.isNullOrBlank()) {
       viewModelScope.launch {
         appearancePrefs.updateLocalProfile(displayName, handle, bio, shareActivity)
+        if (requireFollowApproval != null) {
+          appearancePrefs.updateRequireFollowApproval(requireFollowApproval)
+        }
         notifyUser("Profil yerel olarak kaydedildi")
       }
       return
@@ -3233,26 +3966,55 @@ class VizyonMainViewModel(
       val cloudAvatar = appearancePrefs.currentCloudAvatarDataUrl()
       firestoreRepo
         .updateUserProfile(
-          userId = currentUserId,
+          userId = uid,
           displayName = displayName,
           handle = handle,
           bio = bio,
           shareActivity = shareActivity,
+          requireFollowApproval = requireFollowApproval,
           photoUrl = cloudAvatar.takeIf { it.isNotBlank() }
         )
         .onSuccess {
           appearancePrefs.updateLocalProfile(displayName, handle, bio, shareActivity)
+          if (requireFollowApproval != null) {
+            appearancePrefs.updateRequireFollowApproval(requireFollowApproval)
+          }
           notifyUser("Profil kaydedildi")
         }
         .onFailure { notifyUser(it.localizedMessage ?: "Profil güncellenemedi") }
     }
   }
 
+  fun updateChatBackgroundTheme(theme: ChatBackgroundTheme) = viewModelScope.launch {
+    appearancePrefs.updateChatBackgroundTheme(theme)
+    notifyUser("Sohbet teması: ${theme.label}")
+  }
+
+  fun updateChatBubbleStyle(style: ChatBubbleStyle) = viewModelScope.launch {
+    appearancePrefs.updateChatBubbleStyle(style)
+    notifyUser("Mesaj balonları: ${style.label}")
+  }
+
+  fun updateChatWallpaperFromUri(context: Context, uri: Uri) = viewModelScope.launch {
+    val saved = appearancePrefs.savePickedChatWallpaperUri(context, uri)
+    if (saved != null) {
+      notifyUser("Özel sohbet arka planı ayarlandı!")
+    } else {
+      notifyUser("Arka plan görseli yüklenemedi, başka bir görsel dene.")
+    }
+  }
+
+  fun resetChatWallpaper() = viewModelScope.launch {
+    appearancePrefs.clearCustomChatWallpaper()
+    notifyUser("Sohbet arka planı varsayılana döndü.")
+  }
+
   fun updateChatPrivacy(privacy: ChatPrivacy) {
     viewModelScope.launch {
       appearancePrefs.updateChatPrivacy(privacy)
-      if (!currentUserId.isNullOrBlank()) {
-        firestoreRepo.updateCloudBackupFields(currentUserId, mapOf("chatPrivacy" to privacy.name))
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
+        firestoreRepo.updateCloudBackupFields(uid, mapOf("chatPrivacy" to privacy.name))
       }
       notifyUser("Sohbet gizliliği: ${privacy.label}")
     }
@@ -3261,8 +4023,9 @@ class VizyonMainViewModel(
   fun updateDefaultStoryTheme(theme: StoryCardTheme) {
     viewModelScope.launch {
       appearancePrefs.updateDefaultStoryTheme(theme)
-      if (!currentUserId.isNullOrBlank()) {
-        firestoreRepo.updateCloudBackupFields(currentUserId, mapOf("defaultStoryTheme" to theme.name))
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
+        firestoreRepo.updateCloudBackupFields(uid, mapOf("defaultStoryTheme" to theme.name))
       }
       notifyUser("Varsayılan hikaye kartı: ${theme.label}")
     }
@@ -3272,8 +4035,9 @@ class VizyonMainViewModel(
     viewModelScope.launch {
       val clean = genres.distinct().take(8)
       appearancePrefs.updateFavoriteGenres(clean)
-      if (!currentUserId.isNullOrBlank()) {
-        firestoreRepo.updateCloudBackupFields(currentUserId, mapOf("favoriteGenres" to clean))
+      val uid = currentUserId
+      if (!uid.isNullOrBlank()) {
+        firestoreRepo.updateCloudBackupFields(uid, mapOf("favoriteGenres" to clean))
       }
       refreshCatalog(clean, appearanceState.value.preferredLanguage)
       notifyUser("Müzik türleri güncellendi!")
@@ -3282,29 +4046,33 @@ class VizyonMainViewModel(
 
   fun updateThemeMode(mode: AppThemeMode) = viewModelScope.launch {
     appearancePrefs.updateThemeMode(mode)
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.updateCloudBackupFields(currentUserId, mapOf("preferredThemeMode" to mode.name))
+    val uid = currentUserId
+    if (!uid.isNullOrBlank()) {
+      firestoreRepo.updateCloudBackupFields(uid, mapOf("preferredThemeMode" to mode.name))
     }
   }
 
   fun updateAccentPalette(palette: AccentPalette) = viewModelScope.launch {
     appearancePrefs.updateAccentPalette(palette)
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.updateCloudBackupFields(currentUserId, mapOf("preferredAccentPalette" to palette.name))
+    val uid = currentUserId
+    if (!uid.isNullOrBlank()) {
+      firestoreRepo.updateCloudBackupFields(uid, mapOf("preferredAccentPalette" to palette.name))
     }
   }
 
   fun updateCornerDensity(density: CornerDensity) = viewModelScope.launch {
     appearancePrefs.updateCornerDensity(density)
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.updateCloudBackupFields(currentUserId, mapOf("preferredCornerDensity" to density.name))
+    val uid = currentUserId
+    if (!uid.isNullOrBlank()) {
+      firestoreRepo.updateCloudBackupFields(uid, mapOf("preferredCornerDensity" to density.name))
     }
   }
 
   fun updatePreferredLanguage(language: AppLanguage) = viewModelScope.launch {
     appearancePrefs.updatePreferredLanguage(language)
-    if (!currentUserId.isNullOrBlank()) {
-      firestoreRepo.updateCloudBackupFields(currentUserId, mapOf("preferredLanguage" to language.name))
+    val uid = currentUserId
+    if (!uid.isNullOrBlank()) {
+      firestoreRepo.updateCloudBackupFields(uid, mapOf("preferredLanguage" to language.name))
     }
     refreshCatalog(appearanceState.value.favoriteGenres, language)
   }
@@ -3313,11 +4081,12 @@ class VizyonMainViewModel(
 
   fun updateShareListening(enabled: Boolean) = viewModelScope.launch {
     appearancePrefs.updateShareListeningActivity(enabled)
-    if (!currentUserId.isNullOrBlank()) {
+    val uid = currentUserId
+    if (!uid.isNullOrBlank()) {
       if (enabled) {
-        firestoreRepo.updateCloudBackupFields(currentUserId, mapOf("shareActivity" to true))
+        firestoreRepo.updateCloudBackupFields(uid, mapOf("shareActivity" to true))
       } else {
-        firestoreRepo.clearPublicListeningStatus(currentUserId)
+        firestoreRepo.clearPublicListeningStatus(uid)
       }
     }
     notifyUser(

@@ -116,6 +116,7 @@ class ComprehensiveFlowVerificationRobolectricTest {
   @After
   fun tearDown() {
     activeViewModels.clear()
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
     val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     nm.cancelAll()
     VizyonNotificationHelper.clearAllHistory(app)
@@ -125,7 +126,9 @@ class ComprehensiveFlowVerificationRobolectricTest {
     }
   }
 
-  private fun createGuestViewModel(): VizyonMainViewModel {
+  private fun createGuestViewModel(
+    hybridMusicRepo: HybridMusicRepository = HybridMusicRepository()
+  ): VizyonMainViewModel {
     val dbId = app.getString(R.string.firestore_database_id)
     val firestoreRepo = VizyonFirestoreRepository(FirebaseFirestore.getInstance(dbId), Firebase.auth)
     val vm =
@@ -133,7 +136,7 @@ class ComprehensiveFlowVerificationRobolectricTest {
         currentUserId = null,
         firestoreRepo = firestoreRepo,
         localLibraryDao = roomDb.localLibraryDao(),
-        hybridMusicRepo = HybridMusicRepository(),
+        hybridMusicRepo = hybridMusicRepo,
         playerManager = playerManager,
         appearancePrefs = prefs,
         appContext = app
@@ -742,7 +745,58 @@ class ComprehensiveFlowVerificationRobolectricTest {
 
   @Test
   fun playerManager_andViewModelPlayback_coverQueueShuffleRepeatSeekAndAutoFallback() {
-    val vm = createGuestViewModel()
+    val fakeYouTubeApi =
+      object : com.example.data.remote.YouTubeMusicApiService {
+        override suspend fun getPopularMusicVideos(
+          part: String,
+          chart: String,
+          videoCategoryId: String,
+          regionCode: String,
+          maxResults: Int,
+          pageToken: String?
+        ) = com.example.data.remote.YouTubeVideosResponse()
+
+        override suspend fun getVideoDetails(part: String, videoIds: String) =
+          com.example.data.remote.YouTubeVideosResponse()
+
+        override suspend fun searchMusicCategory(
+          part: String,
+          query: String,
+          type: String,
+          videoCategoryId: String?,
+          videoEmbeddable: String,
+          safeSearch: String,
+          maxResults: Int,
+          pageToken: String?
+        ): com.example.data.remote.YouTubeSearchResponse {
+          kotlinx.coroutines.delay(2_000L)
+          return com.example.data.remote.YouTubeSearchResponse()
+        }
+
+        override suspend fun searchChannels(
+          part: String,
+          query: String,
+          type: String,
+          maxResults: Int
+        ) = com.example.data.remote.YouTubeSearchResponse()
+
+        override suspend fun getChannelDetails(part: String, channelId: String) =
+          com.example.data.remote.YouTubeChannelsResponse()
+
+        override suspend fun getPlaylistItems(
+          part: String,
+          playlistId: String,
+          maxResults: Int,
+          pageToken: String?
+        ) = com.example.data.remote.YouTubePlaylistItemsResponse()
+      }
+    val vm =
+      createGuestViewModel(
+        HybridMusicRepository(
+          youtubeApiKeyProvider = { "test_youtube_key" },
+          youtubeApiOverride = fakeYouTubeApi
+        )
+      )
     val t1 = MusicTrack(trackId = "q1", title = "Birinci", artistId = "a1", artistName = "S1", youtubeVideoId = "vid_1", durationMs = 180_000L)
     val t2 = MusicTrack(trackId = "q2", title = "İkinci", artistId = "a2", artistName = "S2", youtubeVideoId = "vid_2", durationMs = 200_000L)
     val t3 = MusicTrack(trackId = "q3", title = "Üçüncü", artistId = "a3", artistName = "S3", youtubeVideoId = "vid_3", durationMs = 210_000L)
@@ -972,7 +1026,7 @@ class ComprehensiveFlowVerificationRobolectricTest {
           onNotificationsToggle = {},
           onPickProfilePhoto = {},
           onOpenNotifications = {},
-          onSaveProfile = { _, _, _, _ -> },
+          onSaveProfile = { _, _, _, _, _ -> },
           onDeleteAccount = { _, _, _ -> },
           onNotifyMessage = {},
           onSignedOut = {}
@@ -985,15 +1039,110 @@ class ComprehensiveFlowVerificationRobolectricTest {
     assertEquals(0, composeTestRule.onAllNodesWithTag("test_mode_lab_sheet").fetchSemanticsNodes().size)
     assertEquals(0, composeTestRule.onAllNodesWithText("Tam Test Modu", substring = true).fetchSemanticsNodes().size)
 
-    // Navigate into Hakkında & Gizlilik -> verify Test Bildirimi and battery settings helper exist while Test Mode is absent
+    // Navigate into Hakkında & Gizlilik -> verify streamlined Anlık Bildirimler toggle exists and verbose diagnostics / Test Mode are absent
     composeTestRule.onNodeWithTag("open_about_privacy_btn").performClick()
     composeTestRule.mainClock.advanceTimeBy(400L)
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("profile_about_privacy_subscreen")
-      .performScrollToNode(hasTestTag("open_app_battery_settings_btn"))
-    composeTestRule.onNodeWithTag("send_local_test_notif_btn").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("open_app_battery_settings_btn").assertIsDisplayed()
+      .performScrollToNode(hasTestTag("notifications_permission_switch"))
+    composeTestRule.onNodeWithTag("notifications_permission_switch").assertIsDisplayed()
+    assertEquals(0, composeTestRule.onAllNodesWithTag("profile_bg_notif_card").fetchSemanticsNodes().size)
     assertEquals(0, composeTestRule.onAllNodesWithTag("test_mode_settings_card").fetchSemanticsNodes().size)
     assertEquals(0, composeTestRule.onAllNodesWithText("Tam Test Modu", substring = true).fetchSemanticsNodes().size)
+  }
+
+  @Test
+  fun artistProfileUi_rendersBottomMiniPlayerWithLiveVideoSlotAndControls() {
+    val dummyWebView = WebView(app)
+    val track1 =
+      MusicTrack(
+        trackId = "art_tr_1",
+        title = "Kuzu Kuzu",
+        artistId = "art_tarkan",
+        artistName = "Tarkan",
+        youtubeVideoId = "vid_art_1",
+        durationMs = 220_000L
+      )
+    val track2 =
+      MusicTrack(
+        trackId = "art_tr_2",
+        title = "Şımarık",
+        artistId = "art_tarkan",
+        artistName = "Tarkan",
+        youtubeVideoId = "vid_art_2",
+        durationMs = 230_000L
+      )
+    val artist =
+      com.example.model.ArtistSummary(
+        artistId = "art_tarkan",
+        name = "Tarkan",
+        followersCount = 2_500_000L,
+        genres = listOf("Pop")
+      )
+    val artistState =
+      UiState.Success(
+        com.example.ui.viewmodel.ArtistDetailData(
+          artist = artist,
+          topTracks = listOf(track1, track2)
+        )
+      )
+    val playback =
+      PlaybackUiState(
+        currentTrack = track1,
+        queue = listOf(track1, track2),
+        currentIndex = 0,
+        isPlaying = true,
+        isPlayerReady = true,
+        positionMs = 30_000L,
+        durationMs = 220_000L,
+        activeVideoId = "vid_art_1"
+      )
+    var playPauseClicked = false
+    var nextClicked = false
+
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        com.example.ui.screens.ArtistProfileScreen(
+          artistDetailState = artistState,
+          fanPostsState = UiState.Success(emptyList()),
+          isFollowingArtist = false,
+          currentTrackId = track1.trackId,
+          isPlaying = true,
+          favoriteIds = emptySet(),
+          onBack = {},
+          onToggleFollow = {},
+          onPlayTrack = { _, _ -> },
+          onToggleFavorite = {},
+          onAddToQueue = {},
+          onOpenPlaylistPicker = {},
+          onShareTrack = {},
+          onPostFanMessage = { _, _, _ -> },
+          onCheerFanPost = { _, _ -> },
+          bottomOverlayContent = {
+            MiniPlayerBar(
+              playbackState = playback,
+              sharedWebView = dummyWebView,
+              onIFrameLoadFailure = {},
+              onRetryVideo = {},
+              onExpandClick = {},
+              onPlayPauseClick = { playPauseClicked = true },
+              onNextClick = { nextClicked = true }
+            )
+          }
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    val headerBounds = composeTestRule.onNodeWithText("2M takipçi", substring = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    composeTestRule.onNodeWithTag("artist_follow_btn").assertIsDisplayed()
+    val miniSlotBounds = composeTestRule.onNodeWithTag("artist_profile_mini_player_slot").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    assertTrue("Mini player should be docked below artist header", miniSlotBounds.top > headerBounds.bottom)
+    composeTestRule.onNodeWithTag("mini_player_bar").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("mini_player_live_video_slot").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("mini_player_play_pause").performClick()
+    composeTestRule.onNodeWithTag("mini_player_next_btn").performClick()
+    assertTrue(playPauseClicked)
+    assertTrue(nextClicked)
   }
 }

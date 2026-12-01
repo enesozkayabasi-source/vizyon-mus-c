@@ -59,6 +59,26 @@ object DevicePerfHelper {
     return Runtime.getRuntime().availableProcessors() <= 4 && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
   }
 
+  private const val PREF_PERF = "vizyon_perf_prefs"
+  private const val KEY_THERMAL_SAVER = "key_thermal_saver_active"
+
+  fun isThermalSaverActive(context: Context): Boolean {
+    val ctx = context.applicationContext ?: return isConstrainedDevice(context)
+    val prefs = ctx.getSharedPreferences(PREF_PERF, Context.MODE_PRIVATE)
+    if (prefs.contains(KEY_THERMAL_SAVER)) {
+      return prefs.getBoolean(KEY_THERMAL_SAVER, isConstrainedDevice(ctx))
+    }
+    return isConstrainedDevice(ctx)
+  }
+
+  fun setThermalSaverActive(context: Context, active: Boolean) {
+    val ctx = context.applicationContext ?: return
+    ctx.getSharedPreferences(PREF_PERF, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_THERMAL_SAVER, active)
+      .apply()
+  }
+
   /**
    * Keeps disk storage lean on 32GB devices by removing expired generated story PNGs
    * and trimming oversized Coil disk caches in background.
@@ -78,7 +98,7 @@ object DevicePerfHelper {
         }
       }
 
-      if (isConstrainedDevice(context)) {
+      if (isConstrainedDevice(context) || isThermalSaverActive(context)) {
         val coilDir = File(cacheRoot, "coil_image_cache")
         if (coilDir.exists()) {
           val files = coilDir.walkTopDown().filter { it.isFile }.toList()

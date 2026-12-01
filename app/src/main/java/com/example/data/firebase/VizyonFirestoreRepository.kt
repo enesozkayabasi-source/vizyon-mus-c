@@ -29,10 +29,12 @@ import com.example.model.ReportReason
 import com.example.model.RequestStatus
 import com.example.model.SavedTrack
 import com.example.model.StoryCardTheme
+import com.example.model.StoryLikeUser
 import com.example.model.UserNotification
 import com.example.model.UserProfile
 import com.example.model.buildDirectChatId
 import com.example.model.sanitizeFirestoreId
+import com.example.notifications.FcmWorkerWakeHelper
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -69,11 +71,14 @@ class VizyonFirestoreRepository(
     auth.currentUser?.uid
       ?: throw IllegalStateException("Google ile giriş yapılmalıdır.")
 
+  fun currentUserIdOrNull(): String? = auth.currentUser?.uid
+
   private fun safeAvatarUrl(raw: String?): String {
     val clean = raw?.trim().orEmpty()
     return when {
       clean.startsWith("http://") || clean.startsWith("https://") -> clean.take(500)
-      clean.startsWith("data:image/") && clean.contains(";base64,") -> clean.take(24000)
+      clean.startsWith("data:image/") && clean.contains(";base64,") ->
+        clean.replace(Regex("\\s+"), "").take(24000)
       else -> ""
     }
   }
@@ -545,6 +550,21 @@ class VizyonFirestoreRepository(
     )
   }
 
+  suspend fun fetchPublicProfileOnce(userId: String): Result<PublicProfile?> {
+    val safeId = sanitizeFirestoreId(userId)
+    if (safeId.isBlank()) return Result.success(null)
+    val path = "public_profiles/$safeId"
+    return try {
+      val snap = db.collection("public_profiles").document(safeId).get().await()
+      Result.success(snap.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.GET, path)
+      Result.failure(e)
+    }
+  }
+
   fun observeFollowing(userId: String): Flow<List<FollowConnection>> = flow {
     val path = "users/$userId/following"
     emitAll(
@@ -784,6 +804,72 @@ class VizyonFirestoreRepository(
     }
   }
 
+  suspend fun deleteDirectMessageForEveryone(
+    userId: String,
+    chatId: String,
+    messageId: String
+  ): Result<Unit> {
+    val safeChatId = sanitizeFirestoreId(chatId)
+    val safeMsgId = sanitizeFirestoreId(messageId)
+    val path = "chats/$safeChatId/messages/$safeMsgId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      val chatRef = db.collection("chats").document(safeChatId)
+      val msgRef = chatRef.collection("messages").document(safeMsgId)
+      val nowMs = System.currentTimeMillis()
+      val tombstoneText = "Bu mesaj herkes için silindi"
+      msgRef.update(
+        mapOf(
+          "deletedForEveryone" to true,
+          "deletedAtMillis" to nowMs,
+          "text" to tombstoneText,
+          "messageType" to DirectMessageType.TEXT.name,
+          "audioBase64" to "",
+          "audioDurationMs" to 0L,
+          "trackId" to "",
+          "trackTitle" to "",
+          "artistName" to "",
+          "albumArtUrl" to "",
+          "youtubeVideoId" to "",
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
+
+      runCatching {
+        val chatSnap = chatRef.get().await()
+        val lastSender = chatSnap.getString("lastSenderId").orEmpty()
+        if (lastSender == uid) {
+          val remainingSnap =
+            chatRef.collection("messages")
+              .whereArrayContains("participantIds", uid)
+              .limit(40)
+              .get()
+              .await()
+          val remainingMsgs =
+            remainingSnap.toObjects(DirectChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          val newest = remainingMsgs.maxByOrNull { it.createdAt?.toDate()?.time ?: 0L }
+          if (newest == null || newest.id == safeMsgId) {
+            chatRef.update(
+              mapOf(
+                "lastMessageText" to tombstoneText,
+                "lastSenderId" to uid,
+                "lastTrackTitle" to "",
+                "updatedAt" to FieldValue.serverTimestamp()
+              )
+            ).await()
+          }
+        }
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
   suspend fun submitUserReport(
     reporterId: String,
     targetUserId: String,
@@ -1008,24 +1094,27 @@ class VizyonFirestoreRepository(
     recipientId: String,
     previewText: String,
     messageType: DirectMessageType = DirectMessageType.TEXT,
+    stickerId: String = "",
     audioBase64: String = "",
     audioDurationMs: Long = 0L
   ): Result<Unit> {
     val safeRecipient = sanitizeFirestoreId(recipientId)
     val path = "users/$safeRecipient/message_requests/$requesterId"
     return try {
-      val uid = requireUserId()
-      check(uid == requesterId && safeRecipient != uid)
+      val uid = auth.currentUser?.uid ?: requesterId
+      check(safeRecipient != uid)
       if (isBlockedByPeer(uid, safeRecipient)) {
         return Result.failure(IllegalStateException("Bu kişi tarafından engellendiniz."))
       }
       val cleanPreview =
         previewText.trim().ifBlank {
-          if (messageType == DirectMessageType.VOICE) {
-            val sec = ((audioDurationMs + 500L) / 1000L).coerceIn(1L, 30L)
-            "🎤 Sesli mesaj isteği (0:${sec.toString().padStart(2, '0')})"
-          } else {
-            "Merhaba! Sana mesaj göndermek istiyorum."
+          when (messageType) {
+            DirectMessageType.VOICE -> {
+              val sec = ((audioDurationMs + 500L) / 1000L).coerceIn(1L, 30L)
+              "🎤 Sesli mesaj isteği (0:${sec.toString().padStart(2, '0')})"
+            }
+            DirectMessageType.STICKER -> "[Çıkartma İsteği]"
+            else -> "Merhaba! Sana mesaj göndermek istiyorum."
           }
         }.take(240)
       val payload =
@@ -1041,6 +1130,9 @@ class VizyonFirestoreRepository(
           "createdAt" to FieldValue.serverTimestamp(),
           "updatedAt" to FieldValue.serverTimestamp()
         )
+      if (stickerId.isNotBlank()) {
+        payload["stickerId"] = stickerId.take(64)
+      }
       if (messageType == DirectMessageType.VOICE && audioBase64.isNotBlank()) {
         payload["audioBase64"] = audioBase64.take(220_000)
         payload["audioDurationMs"] = audioDurationMs.coerceIn(0L, 30_000L)
@@ -1116,6 +1208,7 @@ class VizyonFirestoreRepository(
               "lastSenderId" to uid,
               "lastTrackTitle" to "",
               "lastMessageAtMillis" to nowMs,
+              "lastReadAtBy" to mapOf(uid to nowMs),
               "createdAt" to FieldValue.serverTimestamp(),
               "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -1169,6 +1262,67 @@ class VizyonFirestoreRepository(
     )
   }
 
+  fun observeDirectChatThread(chatId: String, userId: String): Flow<DirectChatThread?> = flow {
+    val safeChatId = sanitizeFirestoreId(chatId)
+    if (safeChatId.isBlank()) {
+      emit(null)
+      return@flow
+    }
+    val path = "chats/$safeChatId"
+    emitAll(
+      db.collection("chats").document(safeChatId)
+        .snapshots()
+        .map { snap ->
+          if (snap.exists()) {
+            snap.toObject(DirectChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          } else {
+            null
+          }
+        }
+        .wrapFirestoreErrors(userId, OperationType.GET, path)
+    )
+  }
+
+  suspend fun markDirectChatRead(
+    userId: String,
+    peerId: String,
+    readAtMillis: Long = System.currentTimeMillis()
+  ): Result<Unit> {
+    val safePeerId = sanitizeFirestoreId(peerId)
+    if (safePeerId.isBlank() || safePeerId == userId) return Result.success(Unit)
+    val chatId = buildDirectChatId(userId, safePeerId)
+    val path = "chats/$chatId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      if (isBlockedByPeer(uid, safePeerId)) return Result.success(Unit)
+      val chatRef = db.collection("chats").document(chatId)
+      val snap = chatRef.get().await()
+      if (!snap.exists()) return Result.success(Unit)
+      val existingReadAt =
+        ((snap.get("lastReadAtBy") as? Map<*, *>)?.get(uid) as? Number)?.toLong() ?: 0L
+      val clampedTs = readAtMillis.coerceAtLeast(0L)
+      if (clampedTs <= existingReadAt) return Result.success(Unit)
+      chatRef.update(
+        mapOf(
+          "lastReadAtBy.$uid" to clampedTs,
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      val ffe = e as? FirebaseFirestoreException
+      if (ffe?.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+        Result.success(Unit)
+      } else {
+        handleFirestoreError(e, OperationType.UPDATE, path)
+        Result.failure(e)
+      }
+    }
+  }
+
   fun observeChatMessages(chatId: String, userId: String): Flow<List<DirectChatMessage>> = flow {
     val safeChatId = sanitizeFirestoreId(chatId)
     val path = "chats/$safeChatId/messages"
@@ -1196,6 +1350,12 @@ class VizyonFirestoreRepository(
     messageType: DirectMessageType = DirectMessageType.TEXT,
     audioBase64: String = "",
     audioDurationMs: Long = 0L,
+    stickerId: String = "",
+    storyId: String = "",
+    storyOwnerId: String = "",
+    storyOwnerName: String = "",
+    storyTheme: String = "",
+    storyNote: String = "",
     messageId: String = sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
   ): Result<String> {
     val peerId = sanitizeFirestoreId(peer.userId.ifBlank { peer.id })
@@ -1206,13 +1366,14 @@ class VizyonFirestoreRepository(
       }
     val path = "chats/$chatId/messages/$resolvedMessageId"
     return try {
-      val uid = requireUserId()
-      check(uid == senderId)
+      val uid = auth.currentUser?.uid ?: senderId
       if (isBlockedByPeer(uid, peerId)) {
         return Result.failure(IllegalStateException("Bu kişi tarafından engellendiniz."))
       }
       val resolvedType =
         when {
+          messageType == DirectMessageType.STICKER || stickerId.isNotBlank() -> DirectMessageType.STICKER
+          messageType == DirectMessageType.STORY_REPLY || storyId.isNotBlank() -> DirectMessageType.STORY_REPLY
           messageType == DirectMessageType.VOICE && audioBase64.isNotBlank() -> DirectMessageType.VOICE
           attachedTrack != null -> DirectMessageType.TRACK
           else -> DirectMessageType.TEXT
@@ -1221,6 +1382,8 @@ class VizyonFirestoreRepository(
       val cleanText =
         text.trim().ifBlank {
           when (resolvedType) {
+            DirectMessageType.STICKER -> "[Çıkartma]"
+            DirectMessageType.STORY_REPLY -> "[Hikaye Yanıtı]"
             DirectMessageType.VOICE -> "🎤 Sesli mesaj (0:${voiceDurationSec.toString().padStart(2, '0')})"
             DirectMessageType.TRACK -> attachedTrack?.let { "♪ ${it.title} — ${it.artistName}" } ?: ""
             DirectMessageType.TEXT -> ""
@@ -1260,6 +1423,7 @@ class VizyonFirestoreRepository(
             "lastSenderId" to uid,
             "lastTrackTitle" to (attachedTrack?.title?.take(160) ?: ""),
             "lastMessageAtMillis" to nowMs,
+            "lastReadAtBy" to mapOf(uid to nowMs),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
           )
@@ -1274,6 +1438,7 @@ class VizyonFirestoreRepository(
             "lastSenderId" to uid,
             "lastTrackTitle" to (attachedTrack?.title?.take(160) ?: ""),
             "lastMessageAtMillis" to nowMs,
+            "lastReadAtBy.$uid" to nowMs,
             "updatedAt" to FieldValue.serverTimestamp()
           )
         ).await()
@@ -1295,6 +1460,24 @@ class VizyonFirestoreRepository(
       if (resolvedType == DirectMessageType.VOICE) {
         msgPayload["audioBase64"] = audioBase64.take(220_000)
         msgPayload["audioDurationMs"] = audioDurationMs.coerceIn(0L, 30_000L)
+      }
+      if (stickerId.isNotBlank()) {
+        msgPayload["stickerId"] = stickerId.take(64)
+      }
+      if (storyId.isNotBlank()) {
+        msgPayload["storyId"] = storyId.take(128)
+      }
+      if (storyOwnerId.isNotBlank()) {
+        msgPayload["storyOwnerId"] = storyOwnerId.take(128)
+      }
+      if (storyOwnerName.isNotBlank()) {
+        msgPayload["storyOwnerName"] = storyOwnerName.take(50)
+      }
+      if (storyTheme.isNotBlank()) {
+        msgPayload["storyTheme"] = storyTheme.take(32)
+      }
+      if (storyNote.isNotBlank()) {
+        msgPayload["storyNote"] = storyNote.take(140)
       }
       if (attachedTrack != null) {
         msgPayload["trackId"] = sanitizeFirestoreId(attachedTrack.trackId).take(128)
@@ -2125,6 +2308,38 @@ class VizyonFirestoreRepository(
         payload["userAvatarUrl"] = safeAvatar
       }
       db.collection("stories").document(storyId).set(payload).await()
+
+      // Asynchronously notify followers about the new music story
+      db.collection("users").document(uid).collection("followers").limit(50).get()
+        .addOnSuccessListener { followersSnap ->
+          followersSnap.documents.forEach { doc ->
+            val followerId = doc.id
+            if (followerId.isNotBlank() && followerId != uid) {
+              val notifId = sanitizeFirestoreId("notif_${UUID.randomUUID().toString().take(12)}")
+              val notifPayload = mutableMapOf<String, Any>(
+                "recipientId" to followerId,
+                "senderId" to uid,
+                "senderName" to userName.ifBlank { "Vizyon Dinleyicisi" }.take(50),
+                "senderHandle" to safeHandle,
+                "type" to NotificationType.STORY.name,
+                "message" to "$userName yeni bir müzik hikayesi paylaştı",
+                "trackId" to sanitizeFirestoreId(track.trackId).take(128),
+                "trackTitle" to track.title.take(160),
+                "targetType" to "STORY",
+                "targetId" to storyId,
+                "read" to false,
+                "sent" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+              )
+              if (safeAvatar.isNotBlank()) notifPayload["senderAvatarUrl"] = safeAvatar
+              db.collection("users").document(followerId).collection("notifications").document(notifId)
+                .set(notifPayload)
+            }
+          }
+          FcmWorkerWakeHelper.pingWakeAsync()
+        }
+
       Result.success(storyId)
     } catch (e: CancellationException) {
       throw e
@@ -2146,6 +2361,154 @@ class VizyonFirestoreRepository(
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.DELETE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun toggleStoryLike(story: MusicStoryItem, userProfile: PublicProfile): Result<Boolean> {
+    val safeStoryId = sanitizeFirestoreId(story.id)
+    val path = "stories/$safeStoryId"
+    return try {
+      val uid = requireUserId()
+      val storyRef = db.collection("stories").document(safeStoryId)
+      val likeRef = storyRef.collection("likes").document(uid)
+      val safeHandle = normalizeHandle(userProfile.handle, userProfile.displayName)
+      val safeName = userProfile.displayName.ifBlank { "Vizyon Dinleyicisi" }.take(50)
+      val safeAvatar = safeAvatarUrl(userProfile.photoUrl)
+
+      val newLiked =
+        db.runTransaction { tx ->
+          val storySnap = tx.get(storyRef)
+          val likeSnap = tx.get(likeRef)
+          val curLikes = (storySnap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
+          if (likeSnap.exists()) {
+            tx.delete(likeRef)
+            if (storySnap.exists()) {
+              tx.update(
+                storyRef,
+                mapOf(
+                  "likesCount" to (curLikes - 1L).coerceAtLeast(0L),
+                  "updatedAt" to FieldValue.serverTimestamp()
+                )
+              )
+            }
+            false
+          } else {
+            val likeData = mutableMapOf<String, Any>(
+              "userId" to uid,
+              "displayName" to safeName,
+              "handle" to safeHandle,
+              "createdAt" to FieldValue.serverTimestamp(),
+              "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (safeAvatar.isNotBlank()) likeData["photoUrl"] = safeAvatar
+            tx.set(likeRef, likeData)
+            if (storySnap.exists()) {
+              tx.update(
+                storyRef,
+                mapOf(
+                  "likesCount" to (curLikes + 1L),
+                  "updatedAt" to FieldValue.serverTimestamp()
+                )
+              )
+            }
+            true
+          }
+        }.await()
+
+      if (newLiked && story.userId.isNotBlank() && story.userId != uid) {
+        sendNotification(
+          recipientUserId = story.userId,
+          senderId = uid,
+          senderName = safeName,
+          senderHandle = safeHandle,
+          senderAvatarUrl = safeAvatar,
+          type = NotificationType.STORY_LIKE,
+          message = "Müzik hikayeni beğendi ❤️",
+          trackId = story.trackId,
+          trackTitle = story.trackTitle,
+          targetType = "STORY",
+          targetId = safeStoryId
+        )
+      }
+      Result.success(newLiked)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun fetchLikedStoryIds(userId: String, storyIds: List<String>): Set<String> =
+    runCatching {
+      val uid = requireUserId()
+      if (uid != userId || storyIds.isEmpty()) return emptySet()
+      val targets = storyIds.map(::sanitizeFirestoreId).filter { it.isNotBlank() }.distinct().take(35)
+      coroutineScope {
+        targets.map { sId ->
+          async {
+            val exists =
+              runCatching {
+                db.collection("stories").document(sId)
+                  .collection("likes").document(uid)
+                  .get()
+                  .await()
+                  .exists()
+              }.getOrDefault(false)
+            if (exists) sId else null
+          }
+        }.awaitAll().filterNotNull().toSet()
+      }
+    }.getOrDefault(emptySet())
+
+  fun observeStoryLikes(storyId: String): Flow<List<StoryLikeUser>> {
+    val safeStoryId = sanitizeFirestoreId(storyId)
+    val path = "stories/$safeStoryId/likes"
+    return flow {
+      val snap = db.collection("stories").document(safeStoryId).collection("likes").get().await()
+      val list = snap.toObjects(StoryLikeUser::class.java)
+      emit(list)
+    }.wrapFirestoreErrors("system", OperationType.LIST, path)
+  }
+
+  suspend fun toggleMessageReaction(chatId: String, messageId: String, emoji: String): Result<Boolean> {
+    val safeChat = sanitizeFirestoreId(chatId)
+    val safeMsg = sanitizeFirestoreId(messageId)
+    val path = "chats/$safeChat/messages/$safeMsg"
+    return try {
+      val uid = requireUserId()
+      val msgRef = db.collection("chats").document(safeChat).collection("messages").document(safeMsg)
+      val added =
+        db.runTransaction { tx ->
+          val snap = tx.get(msgRef)
+          if (!snap.exists()) throw IllegalStateException("Mesaj bulunamadı.")
+          val currentReactions = (snap.get("reactions") as? Map<*, *>)
+            ?.mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }
+            ?.toMap()
+            ?.toMutableMap() ?: mutableMapOf()
+          val didAdd: Boolean
+          if (currentReactions[uid] == emoji) {
+            currentReactions.remove(uid)
+            didAdd = false
+          } else {
+            currentReactions[uid] = emoji.take(16)
+            didAdd = true
+          }
+          tx.update(
+            msgRef,
+            mapOf(
+              "reactions" to currentReactions,
+              "updatedAt" to FieldValue.serverTimestamp()
+            )
+          )
+          didAdd
+        }.await()
+      Result.success(added)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
       Result.failure(e)
     }
   }
@@ -2201,24 +2564,28 @@ class VizyonFirestoreRepository(
     targetId: String = ""
   ): Result<Unit> {
     val safeRecipient = sanitizeFirestoreId(recipientUserId)
-    if (safeRecipient.isBlank() || safeRecipient == senderId) return Result.success(Unit)
+    if (safeRecipient.isBlank()) return Result.success(Unit)
     val notifId = sanitizeFirestoreId("notif_${UUID.randomUUID().toString().take(12)}")
     val path = "users/$safeRecipient/notifications/$notifId"
     return try {
       val uid = requireUserId()
-      check(uid == senderId)
+      if (safeRecipient == uid || safeRecipient == senderId) {
+        if (safeRecipient == uid) return Result.success(Unit)
+      }
       if (isBlockedByPeer(uid, safeRecipient)) {
         return Result.failure(IllegalStateException("Bu kişi tarafından engellendiniz."))
       }
-      val safeHandle = normalizeHandle(senderHandle, senderName)
+      val cleanSenderName = senderName.trim().ifBlank { "Dinleyici" }.take(50)
+      val safeHandle = normalizeHandle(senderHandle, cleanSenderName)
+      val cleanMessage = message.trim().ifBlank { type.label }.take(240)
       val payload =
         mutableMapOf<String, Any>(
           "recipientId" to safeRecipient,
           "senderId" to uid,
-          "senderName" to senderName.ifBlank { "Dinleyici" }.take(50),
+          "senderName" to cleanSenderName,
           "senderHandle" to safeHandle,
           "type" to type.name,
-          "message" to message.ifBlank { type.label }.take(240),
+          "message" to cleanMessage,
           "read" to false,
           "sent" to false,
           "createdAt" to FieldValue.serverTimestamp(),
@@ -2228,21 +2595,26 @@ class VizyonFirestoreRepository(
       if (safeAvatar.isNotBlank()) {
         payload["senderAvatarUrl"] = safeAvatar
       }
-      if (trackId.isNotBlank()) {
-        payload["trackId"] = sanitizeFirestoreId(trackId).take(128)
+      val cleanTrackId = sanitizeFirestoreId(trackId).take(128)
+      if (cleanTrackId.isNotBlank()) {
+        payload["trackId"] = cleanTrackId
       }
-      if (trackTitle.isNotBlank()) {
-        payload["trackTitle"] = trackTitle.take(160)
+      val cleanTrackTitle = trackTitle.trim().take(160)
+      if (cleanTrackTitle.isNotBlank()) {
+        payload["trackTitle"] = cleanTrackTitle
       }
-      if (targetType.isNotBlank()) {
-        payload["targetType"] = targetType.take(40)
+      val cleanTargetType = targetType.trim().take(40)
+      if (cleanTargetType.isNotBlank()) {
+        payload["targetType"] = cleanTargetType
       }
-      if (targetId.isNotBlank()) {
-        payload["targetId"] = sanitizeFirestoreId(targetId).take(128)
+      val cleanTargetId = sanitizeFirestoreId(targetId).take(128)
+      if (cleanTargetId.isNotBlank()) {
+        payload["targetId"] = cleanTargetId
       }
       db.collection("users").document(safeRecipient).collection("notifications").document(notifId)
         .set(payload)
         .await()
+      FcmWorkerWakeHelper.pingWakeAsync()
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e

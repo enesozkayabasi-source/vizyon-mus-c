@@ -271,33 +271,11 @@ internal fun OnboardingStep1WelcomeAndRestore(
           textAlign = TextAlign.Center
         )
         Text(
-          text = "Plak kimliği, sahne ışıkları, güvenlik kasa kadranı ve sonik radar ile benzersiz stüdyonu hazırla.",
+          text = "Müzik zevkine, tarzına ve sana özel stüdyo deneyimine göre sahneyi adım adım birlikte kuralım.",
           style = MaterialTheme.typography.bodySmall,
           color = Color(0xFFD0DEFF),
           textAlign = TextAlign.Center
         )
-      }
-    }
-
-    // Floating Stage Milestones Teaser (no box container)
-    Row(
-      horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-      modifier = Modifier.fillMaxWidth()
-    ) {
-      listOf("Vinil Plak", "Işık Konsolu", "Kasa Kadranı", "VIP Bilet").forEachIndexed { idx, tag ->
-        Surface(
-          color = (if (idx % 2 == 0) primary else secondary).copy(alpha = 0.14f),
-          shape = RoundedCornerShape(999.dp),
-          modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
-        ) {
-          Text(
-            text = tag,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onBackground,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-          )
-        }
       }
     }
 
@@ -325,7 +303,8 @@ internal fun OnboardingStep1WelcomeAndRestore(
     } else {
       Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth()
       ) {
         Surface(
           color = primary.copy(alpha = 0.16f),
@@ -354,12 +333,36 @@ internal fun OnboardingStep1WelcomeAndRestore(
             )
           }
         }
-        Text(
-          text = "Yeni başlıyorsan aşağıdaki butonla doğrudan 2. sahneye geç.",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          textAlign = TextAlign.Center
-        )
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+          shape = RoundedCornerShape(16.dp),
+          modifier =
+            Modifier.fillMaxWidth()
+              .border(
+                1.dp,
+                primary.copy(alpha = 0.35f),
+                RoundedCornerShape(16.dp)
+              )
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AutoAwesome,
+              contentDescription = null,
+              tint = primary,
+              modifier = Modifier.size(18.dp)
+            )
+            Text(
+              text = "Yeni başlıyorsan: Doğrudan ikinci stüdyo sahnesine geçmek için aşağıdaki devam butonunu kullanabilirsin.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              fontWeight = FontWeight.SemiBold
+            )
+          }
+        }
       }
     }
 

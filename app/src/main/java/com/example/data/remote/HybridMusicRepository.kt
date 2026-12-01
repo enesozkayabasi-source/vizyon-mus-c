@@ -12,6 +12,7 @@ import com.example.model.TrackSource
 import com.example.model.sanitizeFirestoreId
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
@@ -124,7 +125,10 @@ sealed interface VideoResolutionResult {
   data class NotFound(val track: MusicTrack, val reason: String) : VideoResolutionResult
 }
 
-class HybridMusicRepository {
+class HybridMusicRepository(
+  private val youtubeApiKeyProvider: () -> String = { resolveYouTubeApiKey() },
+  private val youtubeApiOverride: YouTubeMusicApiService? = null
+) {
   private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
 
   val okHttpClient: OkHttpClient =
@@ -145,7 +149,8 @@ class HybridMusicRepository {
       .build()
       .create(ItunesSearchApiService::class.java)
 
-  val youtubeApi: YouTubeMusicApiService = createYouTubeMusicApiService(okHttpClient, moshi)
+  val youtubeApi: YouTubeMusicApiService =
+    youtubeApiOverride ?: createYouTubeMusicApiService(okHttpClient, moshi)
   private val lrcLibApi: LrcLibApiService = createLrcLibApiService(okHttpClient, moshi)
 
   private data class CachedVideoMatch(
@@ -157,7 +162,7 @@ class HybridMusicRepository {
   private val videoMatchCache = ConcurrentHashMap<String, CachedVideoMatch>()
   private val lyricsCache = ConcurrentHashMap<String, TrackLyrics>()
 
-  fun isYouTubeConfigured(): Boolean = resolveYouTubeApiKey().isNotBlank()
+  fun isYouTubeConfigured(): Boolean = youtubeApiKeyProvider().isNotBlank()
 
   suspend fun loadHomeCatalog(
     preferredGenres: List<String> = emptyList(),
@@ -616,6 +621,8 @@ class HybridMusicRepository {
           else -> "YouTube video araması başarısız (HTTP ${e.code()})."
         }
       VideoResolutionResult.NotFound(track, msg)
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: Exception) {
       Log.w(TAG, "YouTube video lookup error: ${e.message}")
       VideoResolutionResult.NotFound(

@@ -42,8 +42,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.player.YouTubeWebViewRegistry
 import kotlinx.coroutines.delay
 
 /**
@@ -81,40 +84,46 @@ fun rememberSharedYouTubeWebView(
   val latestAttach by rememberUpdatedState(onAttachWebView)
 
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
+  var webViewSessionNonce by remember { mutableIntStateOf(0) }
+  val renderCrashCount = remember { java.util.concurrent.atomic.AtomicInteger(0) }
 
-  val destroyedRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+  val destroyedRef = remember(webViewSessionNonce) { java.util.concurrent.atomic.AtomicBoolean(false) }
 
-  val webView = remember(context) {
+  val webView = remember(context, webViewSessionNonce) {
+    val sessionDestroyed = destroyedRef
     val bridge =
       object {
         @JavascriptInterface
         fun onReady(vid: String) {
-          if (!destroyedRef.get()) mainHandler.post { latestReady(vid) }
+          if (!sessionDestroyed.get()) mainHandler.post { latestReady(vid) }
         }
 
         @JavascriptInterface
         fun onStateChange(stateCode: Int) {
-          if (!destroyedRef.get()) mainHandler.post { latestState(stateCode) }
+          if (!sessionDestroyed.get()) mainHandler.post { latestState(stateCode) }
         }
 
         @JavascriptInterface
         fun onProgress(currentSec: Double, durationSec: Double) {
-          if (!destroyedRef.get()) mainHandler.post { latestProgress(currentSec, durationSec) }
+          if (!sessionDestroyed.get()) mainHandler.post { latestProgress(currentSec, durationSec) }
         }
 
         @JavascriptInterface
         fun onError(code: Int) {
-          if (!destroyedRef.get()) mainHandler.post { latestError(code) }
+          if (!sessionDestroyed.get()) mainHandler.post { latestError(code) }
         }
 
         @JavascriptInterface
         fun onLoadFailure(reason: String) {
-          if (!destroyedRef.get()) mainHandler.post { latestLoadFailure(reason) }
+          if (!sessionDestroyed.get()) mainHandler.post { latestLoadFailure(reason) }
         }
       }
 
     WebView(context).apply {
       setBackgroundColor(AndroidColor.BLACK)
+      isFocusable = false
+      isFocusableInTouchMode = false
+      descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
       isVerticalScrollBarEnabled = false
       isHorizontalScrollBarEnabled = false
       overScrollMode = View.OVER_SCROLL_NEVER
@@ -135,6 +144,8 @@ fun rememberSharedYouTubeWebView(
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
       }
       addOnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
+        val wv = view as? WebView ?: return@addOnLayoutChangeListener
+        if (sessionDestroyed.get() || YouTubeWebViewRegistry.isDestroyed(wv)) return@addOnLayoutChangeListener
         val wPx = right - left
         val hPx = bottom - top
         if (wPx > 0 && hPx > 0) {
@@ -143,11 +154,13 @@ fun rememberSharedYouTubeWebView(
           val cssH = hPx / density
           view.scrollTo(0, 0)
           view.post {
-            runCatching {
-              (view as? WebView)?.evaluateJavascript(
-                "window.vizyonSyncStage && window.vizyonSyncStage(null, $cssW, $cssH);",
-                null
-              )
+            if (!sessionDestroyed.get() && !YouTubeWebViewRegistry.isDestroyed(wv) && wv.isAttachedToWindow) {
+              runCatching {
+                wv.evaluateJavascript(
+                  "window.vizyonSyncStage && window.vizyonSyncStage(null, $cssW, $cssH);",
+                  null
+                )
+              }
             }
           }
         }
@@ -173,6 +186,7 @@ fun rememberSharedYouTubeWebView(
             request: WebResourceRequest?,
             error: WebResourceError?
           ) {
+            if (sessionDestroyed.get() || YouTubeWebViewRegistry.isDestroyed(view)) return
             val url = request?.url?.toString().orEmpty()
             val isCriticalFrame =
               request?.isForMainFrame == true ||
@@ -191,6 +205,7 @@ fun rememberSharedYouTubeWebView(
             request: WebResourceRequest?,
             errorResponse: WebResourceResponse?
           ) {
+            if (sessionDestroyed.get() || YouTubeWebViewRegistry.isDestroyed(view)) return
             val url = request?.url?.toString().orEmpty()
             val statusCode = errorResponse?.statusCode ?: return
             val isRelevant =
@@ -209,14 +224,24 @@ fun rememberSharedYouTubeWebView(
             view: WebView?,
             detail: RenderProcessGoneDetail?
           ): Boolean {
+            sessionDestroyed.set(true)
+            YouTubeWebViewRegistry.markDestroyed(view)
             mainHandler.post {
+              latestAttach(null)
               runCatching {
-                (view?.parent as? ViewGroup)?.removeView(view)
+                view?.handler?.removeCallbacksAndMessages(null)
+                (view?.parent as? ViewGroup)?.let { parent ->
+                  runCatching { parent.endViewTransition(view) }
+                  parent.removeView(view)
+                }
                 view?.removeJavascriptInterface("VizyonYtBridge")
                 view?.destroy()
               }
-              latestAttach(null)
-              latestLoadFailure("Video oynatıcı bellek nedeniyle sıfırlandı. Tekrar dene.")
+              if (renderCrashCount.incrementAndGet() <= 3) {
+                webViewSessionNonce += 1
+              } else {
+                latestLoadFailure("Video oynatıcı bellek nedeniyle sıfırlandı. Tekrar dene.")
+              }
             }
             return true
           }
@@ -239,9 +264,11 @@ fun rememberSharedYouTubeWebView(
     latestAttach(webView)
     onDispose {
       destroyedRef.set(true)
+      YouTubeWebViewRegistry.markDestroyed(webView)
       mainHandler.removeCallbacksAndMessages(null)
       latestAttach(null)
       runCatching {
+        webView.handler?.removeCallbacksAndMessages(null)
         (webView.parent as? ViewGroup)?.let { parent ->
           runCatching { parent.endViewTransition(webView) }
           parent.removeView(webView)
@@ -323,10 +350,13 @@ fun YouTubeIframePlayerBox(
               ViewGroup.LayoutParams.MATCH_PARENT,
               ViewGroup.LayoutParams.MATCH_PARENT
             )
-          sharedWebView.scrollTo(0, 0)
+          if (!YouTubeWebViewRegistry.isDestroyed(sharedWebView)) {
+            sharedWebView.scrollTo(0, 0)
+          }
           sharedWebView
         },
         update = { wv ->
+          if (YouTubeWebViewRegistry.isDestroyed(wv)) return@AndroidView
           val sanitized = sanitizeVideoId(videoId)
           val previous = wv.tag as? String
           if (sanitized.isBlank()) {
@@ -338,9 +368,6 @@ fun YouTubeIframePlayerBox(
             }
           }
           wv.scrollTo(0, 0)
-          val density = wv.resources.displayMetrics.density.coerceAtLeast(1f)
-          val cssW = if (wv.width > 0) wv.width / density else 0f
-          val cssH = if (wv.height > 0) wv.height / density else 0f
           val compactFlag = if (compactMode) "true" else "false"
           val syncJsForView: (WebView) -> String = { web ->
             val d = web.resources.displayMetrics.density.coerceAtLeast(1f)
@@ -355,7 +382,11 @@ fun YouTubeIframePlayerBox(
           runCatching { wv.evaluateJavascript(syncJsForView(wv), null) }
           listOf(90L, 220L, 380L).forEach { delayMs ->
             wv.postDelayed(
-              { runCatching { wv.evaluateJavascript(syncJsForView(wv), null) } },
+              {
+                if (!YouTubeWebViewRegistry.isDestroyed(wv) && wv.isAttachedToWindow) {
+                  runCatching { wv.evaluateJavascript(syncJsForView(wv), null) }
+                }
+              },
               delayMs
             )
           }

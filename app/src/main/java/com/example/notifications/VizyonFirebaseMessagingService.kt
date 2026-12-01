@@ -97,7 +97,10 @@ class VizyonFirebaseMessagingService : FirebaseMessagingService() {
         ?: "fcm_${System.currentTimeMillis()}"
     val notifId = sanitizeFirestoreId(rawNotifId)
 
-    val senderId = data["senderId"].orEmpty()
+    val targetTypeRaw = data["targetType"].orEmpty()
+    val senderId =
+      data["senderId"]?.takeIf { it.isNotBlank() }
+        ?: if (targetTypeRaw.equals("CHAT", ignoreCase = true)) data["targetId"].orEmpty() else ""
     if (senderId.isNotBlank() && resolvedUid.isNotBlank() && senderId == resolvedUid) {
       return
     }
@@ -152,10 +155,24 @@ class VizyonFirebaseMessagingService : FirebaseMessagingService() {
     if (baselineInitialized && NotificationDispatchGuard.isNotificationSeen(appCtx, uidKey, notifId)) {
       return
     }
+    val dedupSenderKey = senderId.ifBlank { VizyonNotificationHelper.cleanDisplayNameOnly(senderName) }
+    val dedupBody = VizyonNotificationHelper.sanitizeNotificationMessage(notification)
+    if (NotificationDispatchGuard.wasContentRecentlyDispatched(appCtx, uidKey, dedupSenderKey, type.name, dedupBody, sentTimeMs)) {
+      NotificationDispatchGuard.markNotificationSeen(appCtx, uidKey, notifId)
+      return
+    }
+
+    if (senderId.isNotBlank() &&
+      resolvedUid.isNotBlank() &&
+      (type == NotificationType.MESSAGE || type == NotificationType.VOICE_MESSAGE || type == NotificationType.MESSAGE_REQUEST)
+    ) {
+      com.example.util.VizyonChatHideHelper.unhideChatThread(appCtx, resolvedUid, senderId)
+    }
 
     val posted = VizyonNotificationHelper.postFcmNotificationFast(appCtx, notification)
     if (posted) {
       NotificationDispatchGuard.markNotificationSeen(appCtx, uidKey, notifId)
+      NotificationDispatchGuard.recordContentDispatched(appCtx, uidKey, dedupSenderKey, type.name, dedupBody, sentTimeMs)
     }
   }
 }
@@ -271,7 +288,7 @@ object VizyonFcmTokenSync {
         "updatedAt" to FieldValue.serverTimestamp()
       )
 
-    repeat(4) { attempt ->
+    repeat(6) { attempt ->
       val res =
         runCatching {
           db.collection("users").document(uid).update(payload).await()
@@ -284,7 +301,7 @@ object VizyonFcmTokenSync {
       val err = res.exceptionOrNull()
       val isNotFound =
         err is FirebaseFirestoreException && err.code == FirebaseFirestoreException.Code.NOT_FOUND
-      if (isNotFound && attempt < 3) {
+      if (isNotFound && attempt < 5) {
         delay(700L * (attempt + 1))
       } else {
         lastSyncError = err?.localizedMessage ?: "Firestore token güncellemesi başarısız."

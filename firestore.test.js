@@ -804,4 +804,295 @@ test("Mutual blocking rejects chats, messages, requests, and notifications while
   );
 });
 
+test("Chat participants can update their own lastReadAtBy timestamp without overwriting peer receipt", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = new Date(Date.now() - 2000);
+  const chatId = "dm_alice_123__bob_456";
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).set({
+      chatId,
+      participantIds: [ALICE_UID, BOB_UID],
+      lastMessageText: "Selam",
+      lastSenderId: ALICE_UID,
+      lastMessageAtMillis: Date.now() - 1500,
+      lastReadAtBy: { [ALICE_UID]: 1000 },
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob can update only his own read timestamp
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).update({
+      lastReadAtBy: { [ALICE_UID]: 1000, [BOB_UID]: 2500 },
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Bob must NOT overwrite Alice's lastReadAtBy timestamp
+  await assertFails(
+    bobDb.collection("chats").doc(chatId).update({
+      lastReadAtBy: { [ALICE_UID]: 999999, [BOB_UID]: 3000 },
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+test("Sender can delete a single message for everyone (tombstone) while non-sender and arbitrary edits fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = new Date(Date.now() - 2000);
+  const chatId = "dm_alice_123__bob_456";
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).set({
+      chatId,
+      participantIds: [ALICE_UID, BOB_UID],
+      lastMessageText: "Yanlış yazılan mesaj",
+      lastSenderId: ALICE_UID,
+      lastTrackTitle: "Track 1",
+      lastMessageAtMillis: Date.now() - 1500,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").set({
+      chatId,
+      participantIds: [ALICE_UID, BOB_UID],
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      senderHandle: "@alice",
+      text: "Yanlış yazılan mesaj",
+      messageType: "TRACK",
+      trackId: "t_1",
+      trackTitle: "Track 1",
+      artistName: "Artist 1",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Non-sender (Bob) cannot delete Alice's message for everyone
+  await assertFails(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").update({
+      deletedForEveryone: true,
+      deletedAtMillis: Date.now(),
+      text: "Bu mesaj herkes için silindi",
+      messageType: "TEXT",
+      trackId: "",
+      trackTitle: "",
+      artistName: "",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Sender cannot inject arbitrary text under update
+  await assertFails(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").update({
+      text: "Düzenlenmiş metin",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Sender CAN tombstone their own message for everyone and update thread summary
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").update({
+      deletedForEveryone: true,
+      deletedAtMillis: Date.now(),
+      text: "Bu mesaj herkes için silindi",
+      messageType: "TEXT",
+      audioBase64: "",
+      audioDurationMs: 0,
+      trackId: "",
+      trackTitle: "",
+      artistName: "",
+      albumArtUrl: "",
+      youtubeVideoId: "",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).update({
+      lastMessageText: "Bu mesaj herkes için silindi",
+      lastSenderId: ALICE_UID,
+      lastTrackTitle: "",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
+test("Direct chat supports stickers, story replies, and per-user message reactions", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const chatId = "chat_alice_bob_reactions";
+  const now = new Date(Date.now() - 5000);
+
+  // Create chat thread between Alice and Bob
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).set({
+      chatId,
+      participantIds: [ALICE_UID, BOB_UID],
+      participantNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      participantHandles: { [ALICE_UID]: "@alice", [BOB_UID]: "@bob" },
+      participantAvatars: { [ALICE_UID]: SAMPLE_AVATAR_DATA_URL, [BOB_UID]: "" },
+      lastMessageText: "Selam",
+      lastSenderId: ALICE_UID,
+      lastTrackTitle: "",
+      lastMessageAtMillis: Date.now() - 5000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice sends a STICKER message
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_sticker").set({
+      chatId,
+      participantIds: [ALICE_UID, BOB_UID],
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      senderHandle: "@alice",
+      text: "[Çıkartma]",
+      messageType: "STICKER",
+      stickerId: "fire_beat",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob sends a STORY_REPLY message with preview card fields
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_story_reply").set({
+      chatId,
+      participantIds: [ALICE_UID, BOB_UID],
+      senderId: BOB_UID,
+      senderName: "Bob",
+      senderHandle: "@bob",
+      text: "Bu parçaya bayıldım harika seçim!",
+      messageType: "STORY_REPLY",
+      storyId: "story_alice_1",
+      storyOwnerId: ALICE_UID,
+      storyOwnerName: "Alice",
+      storyTheme: "VAPORWAVE_NEON",
+      storyNote: "Gecenin ritmi",
+      trackTitle: "Kış Güneşi",
+      artistName: "Tarkan",
+      albumArtUrl: "https://example.com/art.jpg",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob reacts with a heart to Alice's sticker message
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_sticker").update({
+      reactions: { [BOB_UID]: "❤️" },
+      updatedAt: new Date(Date.now() - 4000),
+    })
+  );
+
+  // Bob cannot modify Alice's reaction
+  await assertFails(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_sticker").update({
+      reactions: { [ALICE_UID]: "😂", [BOB_UID]: "❤️" },
+      updatedAt: new Date(Date.now() - 3000),
+    })
+  );
+
+  // Non-participant Charlie cannot read, write, or react to messages
+  await assertFails(
+    charlieDb.collection("chats").doc(chatId).collection("messages").doc("msg_sticker").get()
+  );
+  await assertFails(
+    charlieDb.collection("chats").doc(chatId).collection("messages").doc("msg_sticker").update({
+      reactions: { [CHARLIE_UID]: "🔥" },
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+});
+
+test("Music stories support likes count updates and likes subcollection with strict ownership", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const storyId = "story_test_likes_1";
+  const now = new Date(Date.now() - 5000);
+
+  // Alice publishes a story with likesCount = 0
+  await assertSucceeds(
+    aliceDb.collection("stories").doc(storyId).set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      userHandle: "@alice",
+      trackId: "track_101",
+      trackTitle: "Dudu",
+      artistId: "art_tarkan",
+      artistName: "Tarkan",
+      source: "HYBRID",
+      cardTheme: "AMOLED_GOLD",
+      visibility: "PUBLIC",
+      expiresAtMillis: Date.now() + 86400000,
+      note: "Yaza damga vuran şarkı",
+      likesCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob likes the story: creates his like document
+  await assertSucceeds(
+    bobDb.collection("stories").doc(storyId).collection("likes").doc(BOB_UID).set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      handle: "@bob",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Increment likesCount by 1
+  await assertSucceeds(
+    bobDb.collection("stories").doc(storyId).update({
+      likesCount: 1,
+      updatedAt: new Date(Date.now() - 4000),
+    })
+  );
+
+  // Bob cannot create a like under Charlie's UID
+  await assertFails(
+    bobDb.collection("stories").doc(storyId).collection("likes").doc(CHARLIE_UID).set({
+      userId: CHARLIE_UID,
+      displayName: "Charlie",
+      handle: "@charlie",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Charlie unlikes Bob's like - MUST FAIL
+  await assertFails(
+    charlieDb.collection("stories").doc(storyId).collection("likes").doc(BOB_UID).delete()
+  );
+
+  // Bob unlikes his own like
+  await assertSucceeds(
+    bobDb.collection("stories").doc(storyId).collection("likes").doc(BOB_UID).delete()
+  );
+
+  // Decrement likesCount back to 0
+  await assertSucceeds(
+    bobDb.collection("stories").doc(storyId).update({
+      likesCount: 0,
+      updatedAt: new Date(Date.now() - 3000),
+    })
+  );
+});
+
+
 

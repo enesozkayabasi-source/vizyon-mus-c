@@ -7,7 +7,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.lang.ref.WeakReference
+import java.util.Collections
 import java.util.Locale
+import java.util.WeakHashMap
+
+object YouTubeWebViewRegistry {
+  private val destroyedWebViews: MutableSet<WebView> =
+    Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+
+  fun markDestroyed(webView: WebView?) {
+    if (webView != null) {
+      destroyedWebViews.add(webView)
+    }
+  }
+
+  fun isDestroyed(webView: WebView?): Boolean =
+    webView == null || webView in destroyedWebViews
+}
 
 enum class RepeatMode {
   NONE,
@@ -46,14 +62,18 @@ class YouTubeForegroundPlayerManager {
   private var onRequestTrackPlay: ((MusicTrack, List<MusicTrack>) -> Unit)? = null
 
   fun attachWebView(webView: WebView?) {
-    attachedWebViewRef = webView?.let { WeakReference(it) }
-    if (webView == null) {
+    val safeWebView = webView?.takeUnless { YouTubeWebViewRegistry.isDestroyed(it) }
+    attachedWebViewRef = safeWebView?.let { WeakReference(it) }
+    if (safeWebView == null) {
       _state.update { it.copy(isPlayerReady = false) }
     }
   }
 
   fun onHostResumed() {
-    runCatching { attachedWebView?.onResume() }
+    val wv = attachedWebView
+    if (!YouTubeWebViewRegistry.isDestroyed(wv)) {
+      runCatching { wv?.onResume() }
+    }
   }
 
   fun setOnTrackStartedListener(listener: (MusicTrack) -> Unit) {
@@ -252,9 +272,12 @@ class YouTubeForegroundPlayerManager {
    * Enforces disabled background playback: stops YouTube IFrame when app leaves foreground.
    */
   fun pauseForBackground() {
-    if (_state.value.isPlaying || attachedWebView != null) {
+    val wv = attachedWebView
+    if (_state.value.isPlaying || wv != null) {
       evaluateJs("window.vizyonPause && window.vizyonPause();")
-      runCatching { attachedWebView?.onPause() }
+      if (!YouTubeWebViewRegistry.isDestroyed(wv)) {
+        runCatching { wv?.onPause() }
+      }
       _state.update { it.copy(isPlaying = false) }
     }
   }
@@ -273,8 +296,11 @@ class YouTubeForegroundPlayerManager {
   }
 
   fun stopAndClear() {
+    val wv = attachedWebView
     evaluateJs("window.vizyonPause && window.vizyonPause();")
-    runCatching { attachedWebView?.onPause() }
+    if (!YouTubeWebViewRegistry.isDestroyed(wv)) {
+      runCatching { wv?.onPause() }
+    }
     _state.value = PlaybackUiState()
   }
 
@@ -311,9 +337,13 @@ class YouTubeForegroundPlayerManager {
 
   private fun evaluateJs(script: String) {
     val wv = attachedWebView ?: return
+    if (YouTubeWebViewRegistry.isDestroyed(wv)) return
     runCatching {
       wv.post {
-        runCatching { attachedWebView?.evaluateJavascript(script, null) }
+        val current = attachedWebView
+        if (!YouTubeWebViewRegistry.isDestroyed(current)) {
+          runCatching { current?.evaluateJavascript(script, null) }
+        }
       }
     }
   }

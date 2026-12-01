@@ -17,16 +17,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,11 +67,13 @@ import com.example.model.AccentPalette
 import com.example.model.ArtistSummary
 import com.example.model.FollowedArtist
 import com.example.model.MusicTrack
+import com.example.model.PlaybackHistoryRecord
 import com.example.model.Playlist
 import com.example.model.PlaylistCoverStyle
 import com.example.model.SavedTrack
 import com.example.model.TrackSource
 import com.example.model.UiState
+import com.example.model.formatRelativeTimeTr
 import com.example.model.sanitizeFirestoreId
 import com.example.ui.components.GlassStudioCard
 import com.example.ui.components.StudioCircleIconButton
@@ -93,10 +101,14 @@ fun LibraryScreen(
   onToggleFavorite: (MusicTrack) -> Unit,
   onAddToQueue: (MusicTrack) -> Unit,
   onOpenPlaylistPicker: (MusicTrack) -> Unit,
-  onShareTrack: (MusicTrack) -> Unit
+  onShareTrack: (MusicTrack) -> Unit,
+  playbackHistory: List<PlaybackHistoryRecord> = emptyList(),
+  onRemoveHistoryItem: (String) -> Unit = {},
+  onClearHistory: () -> Unit = {}
 ) {
   var selectedTab by remember { mutableIntStateOf(0) }
   var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+  var showClearHistoryConfirm by remember { mutableStateOf(false) }
 
   val playlists = (playlistsState as? UiState.Success)?.data.orEmpty()
   val activePlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
@@ -170,23 +182,25 @@ fun LibraryScreen(
         )
         Text("Kitaplığım", style = MaterialTheme.typography.headlineLarge)
         Text(
-          text = "Favorilerin, özel çalma listelerin ve takip ettiğin sanatçılar",
+          text = "Favorilerin, çalma listelerin, sanatçıların ve dinleme geçmişin",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
       }
       Spacer(modifier = Modifier.height(12.dp))
 
-      val tabs = listOf("Favoriler", "Çalma Listeleri", "Sanatçılar")
-      Row(
+      val tabs = listOf("Favoriler", "Çalma Listeleri", "Sanatçılar", "Geçmiş")
+      LazyRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        modifier = Modifier.fillMaxWidth()
       ) {
-        tabs.forEachIndexed { idx, label ->
+        items(tabs.size, key = { idx -> "lib_tab_$idx" }) { idx ->
           StudioInteractiveChip(
-            label = label,
+            label = tabs[idx],
             selected = selectedTab == idx,
-            onClick = { selectedTab = idx }
+            onClick = { selectedTab = idx },
+            modifier = Modifier.testTag("library_tab_$idx")
           )
         }
       }
@@ -356,6 +370,108 @@ fun LibraryScreen(
             }
           }
         }
+        3 -> {
+          if (playbackHistory.isEmpty()) {
+            EmptyLibraryMessage("Henüz dinleme geçmişin yok. Çaldığın her parça dinleme zamanıyla burada listelenir.")
+          } else {
+            val historyTracks = remember(playbackHistory) { playbackHistory.map { it.track } }
+            LazyColumn(
+              contentPadding = PaddingValues(16.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.fillMaxSize().testTag("library_history_list")
+            ) {
+              item(key = "history_header") {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.History,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                      text = "${playbackHistory.size} parça dinlendi",
+                      style = MaterialTheme.typography.labelLarge,
+                      fontWeight = FontWeight.Bold,
+                      color = MaterialTheme.colorScheme.onSurface
+                    )
+                  }
+                  TextButton(
+                    onClick = { showClearHistoryConfirm = true },
+                    modifier = Modifier.testTag("clear_history_btn")
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.DeleteSweep,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.error,
+                      modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                      text = "Geçmişi Temizle",
+                      style = MaterialTheme.typography.labelMedium,
+                      color = MaterialTheme.colorScheme.error,
+                      fontWeight = FontWeight.SemiBold
+                    )
+                  }
+                }
+              }
+              items(playbackHistory, key = { "hist_${it.track.trackId}" }) { record ->
+                val track = record.track
+                val safeId = sanitizeFirestoreId(track.trackId)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  TrackRowItem(
+                    track = track,
+                    isCurrentTrack = currentTrackId == track.trackId,
+                    isPlaying = isPlaying && currentTrackId == track.trackId,
+                    isFavorite = safeId in favoriteIds,
+                    onPlayClick = { onPlayTrack(track, historyTracks) },
+                    onArtistClick = {
+                      onArtistClick(
+                        ArtistSummary(track.artistId, track.artistName, track.artworkUrl, source = track.source)
+                      )
+                    },
+                    onFavoriteToggle = { onToggleFavorite(track) },
+                    onAddToQueue = { onAddToQueue(track) },
+                    onOpenPlaylistPicker = { onOpenPlaylistPicker(track) },
+                    onShareClick = { onShareTrack(track) }
+                  )
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)
+                  ) {
+                    Text(
+                      text = "${formatRelativeTimeTr(record.playedAtMs)} • ${record.playCount}x dinlendi",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                    IconButton(
+                      onClick = { onRemoveHistoryItem(track.trackId) },
+                      modifier = Modifier.size(48.dp).testTag("remove_history_item_${track.trackId}")
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Geçmişten kaldır",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -367,6 +483,32 @@ fun LibraryScreen(
         onCreatePlaylist(title, desc, accentHex, coverStyle, shared)
         showCreatePlaylistDialog = false
       }
+    )
+  }
+
+  if (showClearHistoryConfirm) {
+    AlertDialog(
+      onDismissRequest = { showClearHistoryConfirm = false },
+      title = { Text("Dinleme Geçmişini Temizle", fontWeight = FontWeight.Bold) },
+      text = { Text("Kitaplıktaki tüm dinleme geçmişi kayıtların kalıcı olarak temizlenecek.") },
+      confirmButton = {
+        Button(
+          onClick = {
+            showClearHistoryConfirm = false
+            onClearHistory()
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+          modifier = Modifier.testTag("confirm_clear_history_btn")
+        ) {
+          Text("Temizle", color = Color.White, fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showClearHistoryConfirm = false }) {
+          Text("Vazgeç")
+        }
+      },
+      modifier = Modifier.testTag("confirm_clear_history_dialog")
     )
   }
 }

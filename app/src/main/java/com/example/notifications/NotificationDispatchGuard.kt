@@ -22,7 +22,14 @@ object NotificationDispatchGuard {
   private const val KEY_NOTIFICATIONS_ENABLED = "pref_notifications_enabled"
   private const val KEY_BG_PUSH_ENABLED = "pref_bg_push_enabled"
   private const val KEY_LEGACY_CHANNELS_PRUNED = "legacy_channels_pruned_v6"
+  private const val KEY_CUSTOM_WAKE_URL = "custom_fcm_worker_wake_url"
+  private const val KEY_LAST_WAKE_OK = "last_wake_ok"
+  private const val KEY_LAST_WAKE_MSG = "last_wake_msg"
+  private const val KEY_LAST_WAKE_AT_MS = "last_wake_at_ms"
+  private const val KEY_CONTENT_FP_PREFIX = "content_fp_"
   private const val MAX_STORED_IDS = 260
+  private const val MAX_STORED_FINGERPRINTS = 48
+  private const val CONTENT_DEDUP_WINDOW_MS = 120_000L
   private val lock = Any()
   private val _tokenSyncVersion = MutableStateFlow(0L)
   val tokenSyncVersion: StateFlow<Long> = _tokenSyncVersion.asStateFlow()
@@ -136,6 +143,47 @@ object NotificationDispatchGuard {
     }
   }
 
+  fun setCustomFcmWorkerWakeUrl(context: Context, rawUrl: String) {
+    val clean = rawUrl.trim().trimEnd('/')
+    synchronized(lock) {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      if (clean.isBlank()) {
+        prefs.edit().remove(KEY_CUSTOM_WAKE_URL).commit()
+      } else {
+        prefs.edit().putString(KEY_CUSTOM_WAKE_URL, clean).commit()
+      }
+    }
+  }
+
+  fun getCustomFcmWorkerWakeUrl(context: Context): String {
+    synchronized(lock) {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      return prefs.getString(KEY_CUSTOM_WAKE_URL, "").orEmpty().trim()
+    }
+  }
+
+  fun recordWakeResult(context: Context, ok: Boolean, summary: String) {
+    synchronized(lock) {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      prefs.edit()
+        .putBoolean(KEY_LAST_WAKE_OK, ok)
+        .putString(KEY_LAST_WAKE_MSG, summary.take(200))
+        .putLong(KEY_LAST_WAKE_AT_MS, System.currentTimeMillis())
+        .commit()
+    }
+  }
+
+  fun getLastWakeSummary(context: Context): Triple<Boolean, String, Long> {
+    synchronized(lock) {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      return Triple(
+        prefs.getBoolean(KEY_LAST_WAKE_OK, false),
+        prefs.getString(KEY_LAST_WAKE_MSG, "").orEmpty(),
+        prefs.getLong(KEY_LAST_WAKE_AT_MS, 0L)
+      )
+    }
+  }
+
   fun setBlockedUserIds(context: Context, uidKey: String, blockedIds: Set<String>) {
     synchronized(lock) {
       val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -220,6 +268,46 @@ object NotificationDispatchGuard {
     }
   }
 
+  fun wasContentRecentlyDispatched(
+    context: Context,
+    uidKey: String,
+    senderKey: String,
+    typeName: String,
+    messageBody: String,
+    nowMs: Long = System.currentTimeMillis()
+  ): Boolean {
+    val fp = buildContentFingerprint(senderKey, typeName, messageBody)
+    if (fp.isBlank()) return false
+    synchronized(lock) {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      val entries = readFingerprints(prefs.getString("$KEY_CONTENT_FP_PREFIX$uidKey", ""), nowMs)
+      return entries.any { (storedFp, ts) ->
+        storedFp == fp && kotlin.math.abs(nowMs - ts) <= CONTENT_DEDUP_WINDOW_MS
+      }
+    }
+  }
+
+  fun recordContentDispatched(
+    context: Context,
+    uidKey: String,
+    senderKey: String,
+    typeName: String,
+    messageBody: String,
+    nowMs: Long = System.currentTimeMillis()
+  ) {
+    val fp = buildContentFingerprint(senderKey, typeName, messageBody)
+    if (fp.isBlank()) return
+    synchronized(lock) {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      val existing =
+        readFingerprints(prefs.getString("$KEY_CONTENT_FP_PREFIX$uidKey", ""), nowMs)
+          .filterNot { it.first == fp }
+      val merged = (listOf(fp to nowMs) + existing).take(MAX_STORED_FINGERPRINTS)
+      val serialized = merged.joinToString("\n") { "${it.second}|${it.first}" }
+      prefs.edit().putString("$KEY_CONTENT_FP_PREFIX$uidKey", serialized).commit()
+    }
+  }
+
   fun clearForUser(context: Context, uidKey: String) {
     synchronized(lock) {
       val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -227,12 +315,33 @@ object NotificationDispatchGuard {
         .remove("$KEY_BASELINE_PREFIX$uidKey")
         .remove("$KEY_SEEN_IDS_PREFIX$uidKey")
         .remove("$KEY_BLOCKED_IDS_PREFIX$uidKey")
+        .remove("$KEY_CONTENT_FP_PREFIX$uidKey")
         .remove("$KEY_TOKEN_SYNCED_UID_PREFIX$uidKey")
         .remove("$KEY_TOKEN_SYNCED_VAL_PREFIX$uidKey")
         .commit()
       _tokenSyncVersion.value = _tokenSyncVersion.value + 1L
     }
   }
+
+  private fun buildContentFingerprint(senderKey: String, typeName: String, body: String): String {
+    val cleanSender = sanitizeFirestoreId(senderKey).lowercase()
+    val cleanBody = body.trim().replace(Regex("\\s+"), " ").lowercase().take(180)
+    if (cleanBody.isBlank()) return ""
+    return "${cleanSender}|${typeName.uppercase()}|$cleanBody"
+  }
+
+  private fun readFingerprints(raw: String?, nowMs: Long): List<Pair<String, Long>> =
+    raw.orEmpty()
+      .lineSequence()
+      .mapNotNull { line ->
+        val sep = line.indexOf('|')
+        if (sep <= 0) return@mapNotNull null
+        val ts = line.substring(0, sep).toLongOrNull() ?: return@mapNotNull null
+        val fp = line.substring(sep + 1)
+        if (fp.isBlank() || nowMs - ts > CONTENT_DEDUP_WINDOW_MS) return@mapNotNull null
+        fp to ts
+      }
+      .toList()
 
   private fun readOrderedIds(raw: String?): List<String> =
     raw.orEmpty()

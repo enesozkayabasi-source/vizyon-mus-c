@@ -75,7 +75,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -85,6 +87,7 @@ import com.example.model.TrackLyrics
 import com.example.model.UiState
 import com.example.player.PlaybackUiState
 import com.example.player.RepeatMode
+import com.example.util.DevicePerfHelper
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sign
@@ -107,6 +110,8 @@ fun MiniPlayerBar(
   modifier: Modifier = Modifier
 ) {
   val track = playbackState.currentTrack ?: return
+  val context = LocalContext.current
+  val isConstrainedDevice = remember(context) { DevicePerfHelper.isConstrainedDevice(context) }
   val progress =
     if (playbackState.durationMs > 0L) {
       (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -213,6 +218,7 @@ fun MiniPlayerBar(
             Modifier.width(96.dp)
               .aspectRatio(16f / 9f)
               .clip(RoundedCornerShape(10.dp))
+              .semantics(mergeDescendants = true) {}
               .testTag("mini_player_live_video_slot")
         ) {
           YouTubeIframePlayerBox(
@@ -270,13 +276,17 @@ fun MiniPlayerBar(
           contentAlignment = Alignment.Center,
           modifier =
             Modifier.size(38.dp)
-              .drawBehind {
-                drawCircle(
-                  color = miniBtnGlow.copy(alpha = 0.24f),
-                  radius = size.minDimension / 2f + 2.dp.toPx(),
-                  style = Stroke(width = 2.5.dp.toPx())
-                )
-              }
+              .then(
+                if (!isConstrainedDevice) {
+                  Modifier.drawBehind {
+                    drawCircle(
+                      color = miniBtnGlow.copy(alpha = 0.24f),
+                      radius = size.minDimension / 2f + 2.dp.toPx(),
+                      style = Stroke(width = 2.5.dp.toPx())
+                    )
+                  }
+                } else Modifier
+              )
               .clip(CircleShape)
               .background(
                 Brush.linearGradient(

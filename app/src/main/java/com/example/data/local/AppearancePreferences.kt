@@ -1,8 +1,11 @@
 package com.example.data.local
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -13,6 +16,8 @@ import com.example.model.AccentPalette
 import com.example.model.AppAppearanceConfig
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
+import com.example.model.ChatBackgroundTheme
+import com.example.model.ChatBubbleStyle
 import com.example.model.ChatPrivacy
 import com.example.model.CornerDensity
 import com.example.model.MusicTrack
@@ -23,6 +28,7 @@ import com.example.model.UserProfile
 import com.example.model.sanitizeFirestoreId
 import com.example.notifications.NotificationDispatchGuard
 import com.example.security.PasscodeSecurityHelper
+import com.example.util.DevicePerfHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -31,6 +37,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
 private val Context.appearanceDataStore: DataStore<Preferences> by
   preferencesDataStore(name = "vizyon_appearance_prefs")
@@ -38,6 +45,11 @@ private val Context.appearanceDataStore: DataStore<Preferences> by
 class AppearancePreferences(context: Context) {
   private val appContext = context.applicationContext
   private val dataStore = appContext.appearanceDataStore
+
+  private suspend fun editPrefs(transform: suspend (MutablePreferences) -> Unit): Preferences =
+    withContext(Dispatchers.IO) {
+      dataStore.edit(transform)
+    }
 
   private object Keys {
     val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -66,6 +78,9 @@ class AppearancePreferences(context: Context) {
     val NOTIF_PERMISSION_PROMPTED = booleanPreferencesKey("notif_permission_prompted")
     val LAST_CATALOG_REFRESH_MS = longPreferencesKey("last_catalog_refresh_ms")
     val RECENT_TRACKS_JSON = stringPreferencesKey("recent_tracks_json")
+    val CHAT_BACKGROUND_THEME = stringPreferencesKey("chat_background_theme")
+    val CHAT_BUBBLE_STYLE = stringPreferencesKey("chat_bubble_style")
+    val CUSTOM_CHAT_WALLPAPER_PATH = stringPreferencesKey("custom_chat_wallpaper_path")
   }
 
   val configFlow: Flow<AppAppearanceConfig> =
@@ -96,6 +111,11 @@ class AppearancePreferences(context: Context) {
           enumValueOrDefault(prefs[Keys.DEFAULT_STORY_THEME], StoryCardTheme.NEON_WAVE),
         chatPrivacy =
           enumValueOrDefault(prefs[Keys.CHAT_PRIVACY], ChatPrivacy.PUBLIC),
+        chatBackgroundTheme =
+          enumValueOrDefault(prefs[Keys.CHAT_BACKGROUND_THEME], ChatBackgroundTheme.STUDIO_DEFAULT),
+        chatBubbleStyle =
+          enumValueOrDefault(prefs[Keys.CHAT_BUBBLE_STYLE], ChatBubbleStyle.ADAPTIVE_GLASS),
+        customChatWallpaperPath = prefs[Keys.CUSTOM_CHAT_WALLPAPER_PATH] ?: "",
         rememberMe = prefs[Keys.REMEMBER_ME] ?: true,
         lockOnLaunch = prefs[Keys.LOCK_ON_LAUNCH] ?: false,
         hasVaultPasscode = !prefs[Keys.VAULT_PASSCODE_HASH].isNullOrBlank(),
@@ -170,7 +190,7 @@ class AppearancePreferences(context: Context) {
       if (passcode.trim().length >= 4) {
         PasscodeSecurityHelper.createPasscodeDigest(passcode)
       } else null
-    dataStore.edit { prefs ->
+    editPrefs { prefs ->
       prefs[Keys.LOCAL_DISPLAY_NAME] = displayName.trim().ifBlank { "Vizyon Dinleyicisi" }.take(50)
       prefs[Keys.LOCAL_HANDLE] = cleanHandle
       prefs[Keys.LOCAL_BIO] = bio.trim().ifBlank { "Vizyon Music dinleyicisi" }.take(200)
@@ -203,7 +223,7 @@ class AppearancePreferences(context: Context) {
     shareActivity: Boolean
   ) {
     val cleanHandle = normalizeHandle(handle)
-    dataStore.edit { prefs ->
+    editPrefs { prefs ->
       prefs[Keys.LOCAL_DISPLAY_NAME] = displayName.trim().ifBlank { "Vizyon Dinleyicisi" }.take(50)
       prefs[Keys.LOCAL_HANDLE] = cleanHandle
       prefs[Keys.LOCAL_BIO] = bio.trim().take(200)
@@ -225,7 +245,7 @@ class AppearancePreferences(context: Context) {
         } ?: return@withContext null
         val path = destFile.absolutePath
         val cloudDataUrl = PasscodeSecurityHelper.compressAvatarToDataUrl(context.applicationContext, uri).orEmpty()
-        dataStore.edit { prefs ->
+        editPrefs { prefs ->
           prefs[Keys.LOCAL_AVATAR_PATH] = path
           if (cloudDataUrl.isNotBlank()) {
             prefs[Keys.CLOUD_AVATAR_DATA_URL] = cloudDataUrl
@@ -236,7 +256,7 @@ class AppearancePreferences(context: Context) {
     }
 
   suspend fun saveCloudAvatarDataUrl(dataUrl: String) {
-    dataStore.edit { it[Keys.CLOUD_AVATAR_DATA_URL] = dataUrl }
+    editPrefs { it[Keys.CLOUD_AVATAR_DATA_URL] = dataUrl }
   }
 
   suspend fun currentCloudAvatarDataUrl(): String =
@@ -264,7 +284,7 @@ class AppearancePreferences(context: Context) {
     val trimmed = newPasscode.trim()
     if (trimmed.length < 4) return false
     val digest = PasscodeSecurityHelper.createPasscodeDigest(trimmed)
-    dataStore.edit { prefs ->
+    editPrefs { prefs ->
       prefs[Keys.VAULT_PASSCODE_HASH] = digest.hashHex
       prefs[Keys.VAULT_PASSCODE_SALT] = digest.saltBase64
       prefs[Keys.REMEMBER_ME] = rememberMe
@@ -274,7 +294,7 @@ class AppearancePreferences(context: Context) {
   }
 
   suspend fun updateVaultSettings(rememberMe: Boolean, lockOnLaunch: Boolean) {
-    dataStore.edit { prefs ->
+    editPrefs { prefs ->
       prefs[Keys.REMEMBER_ME] = rememberMe
       val hasHash = !prefs[Keys.VAULT_PASSCODE_HASH].isNullOrBlank()
       prefs[Keys.LOCK_ON_LAUNCH] = lockOnLaunch && hasHash
@@ -282,69 +302,134 @@ class AppearancePreferences(context: Context) {
   }
 
   suspend fun updateChatPrivacy(privacy: ChatPrivacy) {
-    dataStore.edit { it[Keys.CHAT_PRIVACY] = privacy.name }
+    editPrefs { it[Keys.CHAT_PRIVACY] = privacy.name }
+  }
+
+  suspend fun updateChatBackgroundTheme(theme: ChatBackgroundTheme) {
+    editPrefs { it[Keys.CHAT_BACKGROUND_THEME] = theme.name }
+  }
+
+  suspend fun updateChatBubbleStyle(style: ChatBubbleStyle) {
+    editPrefs { it[Keys.CHAT_BUBBLE_STYLE] = style.name }
+  }
+
+  suspend fun savePickedChatWallpaperUri(context: Context, uri: Uri): String? =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val appCtx = context.applicationContext
+        val maxDim = if (DevicePerfHelper.isConstrainedDevice(appCtx)) 800 else 1280
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        appCtx.contentResolver.openInputStream(uri)?.use { stream ->
+          BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        var sample = 1
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+          while ((bounds.outWidth / (sample * 2)) >= maxDim || (bounds.outHeight / (sample * 2)) >= maxDim) {
+            sample *= 2
+          }
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+          inSampleSize = sample
+          inPreferredConfig =
+            if (DevicePerfHelper.isConstrainedDevice(appCtx)) Bitmap.Config.RGB_565
+            else Bitmap.Config.ARGB_8888
+        }
+        val decoded =
+          appCtx.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+          } ?: return@withContext null
+
+        val dir = File(appCtx.filesDir, "chat_wallpapers")
+        if (!dir.exists()) dir.mkdirs()
+        dir.listFiles()?.forEach { oldFile -> runCatching { oldFile.delete() } }
+        val destFile = File(dir, "chat_bg_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(destFile).use { out ->
+          decoded.compress(Bitmap.CompressFormat.JPEG, 84, out)
+        }
+        decoded.recycle()
+        val path = destFile.absolutePath
+        editPrefs { prefs ->
+          prefs[Keys.CUSTOM_CHAT_WALLPAPER_PATH] = path
+          prefs[Keys.CHAT_BACKGROUND_THEME] = ChatBackgroundTheme.CUSTOM_PHOTO.name
+        }
+        path
+      }.getOrNull()
+    }
+
+  suspend fun clearCustomChatWallpaper() {
+    withContext(Dispatchers.IO) {
+      runCatching {
+        File(appContext.filesDir, "chat_wallpapers").deleteRecursively()
+      }
+    }
+    editPrefs { prefs ->
+      prefs[Keys.CUSTOM_CHAT_WALLPAPER_PATH] = ""
+      if (prefs[Keys.CHAT_BACKGROUND_THEME] == ChatBackgroundTheme.CUSTOM_PHOTO.name) {
+        prefs[Keys.CHAT_BACKGROUND_THEME] = ChatBackgroundTheme.STUDIO_DEFAULT.name
+      }
+    }
   }
 
   suspend fun updateDefaultStoryTheme(theme: StoryCardTheme) {
-    dataStore.edit { it[Keys.DEFAULT_STORY_THEME] = theme.name }
+    editPrefs { it[Keys.DEFAULT_STORY_THEME] = theme.name }
   }
 
   suspend fun updateFavoriteGenres(genres: List<String>) {
-    dataStore.edit { it[Keys.FAVORITE_GENRES] = genres.distinct().take(8).joinToString("|") }
+    editPrefs { it[Keys.FAVORITE_GENRES] = genres.distinct().take(8).joinToString("|") }
   }
 
   suspend fun updateLocalAvatarPath(path: String) {
-    dataStore.edit { it[Keys.LOCAL_AVATAR_PATH] = path }
+    editPrefs { it[Keys.LOCAL_AVATAR_PATH] = path }
   }
 
   suspend fun updateNotificationsEnabled(enabled: Boolean) {
     NotificationDispatchGuard.setNotificationsEnabled(appContext, enabled)
-    dataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    editPrefs { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
   }
 
   suspend fun updateRequireFollowApproval(enabled: Boolean) {
-    dataStore.edit { it[Keys.REQUIRE_FOLLOW_APPROVAL] = enabled }
+    editPrefs { it[Keys.REQUIRE_FOLLOW_APPROVAL] = enabled }
   }
 
   suspend fun updateBackgroundNotifServiceEnabled(enabled: Boolean) {
     NotificationDispatchGuard.setBackgroundPushEnabled(appContext, enabled)
-    dataStore.edit { it[Keys.BACKGROUND_NOTIF_SERVICE_ENABLED] = enabled }
+    editPrefs { it[Keys.BACKGROUND_NOTIF_SERVICE_ENABLED] = enabled }
   }
 
   suspend fun updateNotifPermissionPrompted(prompted: Boolean) {
-    dataStore.edit { it[Keys.NOTIF_PERMISSION_PROMPTED] = prompted }
+    editPrefs { it[Keys.NOTIF_PERMISSION_PROMPTED] = prompted }
   }
 
   suspend fun updateThemeMode(mode: AppThemeMode) {
-    dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    editPrefs { it[Keys.THEME_MODE] = mode.name }
   }
 
   suspend fun updateAccentPalette(palette: AccentPalette) {
-    dataStore.edit { it[Keys.ACCENT_PALETTE] = palette.name }
+    editPrefs { it[Keys.ACCENT_PALETTE] = palette.name }
   }
 
   suspend fun updateCornerDensity(density: CornerDensity) {
-    dataStore.edit { it[Keys.CORNER_DENSITY] = density.name }
+    editPrefs { it[Keys.CORNER_DENSITY] = density.name }
   }
 
   suspend fun updatePreferredLanguage(language: AppLanguage) {
-    dataStore.edit { it[Keys.PREFERRED_LANGUAGE] = language.name }
+    editPrefs { it[Keys.PREFERRED_LANGUAGE] = language.name }
   }
 
   suspend fun updateShareListeningActivity(enabled: Boolean) {
-    dataStore.edit { it[Keys.SHARE_LISTENING_ACTIVITY] = enabled }
+    editPrefs { it[Keys.SHARE_LISTENING_ACTIVITY] = enabled }
   }
 
   suspend fun updateCompactCards(compact: Boolean) {
-    dataStore.edit { it[Keys.COMPACT_CARDS] = compact }
+    editPrefs { it[Keys.COMPACT_CARDS] = compact }
   }
 
   suspend fun updateLastCatalogRefreshMs(timestampMs: Long) {
-    dataStore.edit { it[Keys.LAST_CATALOG_REFRESH_MS] = timestampMs }
+    editPrefs { it[Keys.LAST_CATALOG_REFRESH_MS] = timestampMs }
   }
 
   suspend fun restoreFromCloudUserProfile(profile: UserProfile) {
-    dataStore.edit { prefs ->
+    editPrefs { prefs ->
       if (profile.displayName.isNotBlank()) prefs[Keys.LOCAL_DISPLAY_NAME] = profile.displayName.take(50)
       if (profile.handle.isNotBlank()) prefs[Keys.LOCAL_HANDLE] = normalizeHandle(profile.handle)
       if (profile.bio.isNotBlank()) prefs[Keys.LOCAL_BIO] = profile.bio.take(200)
@@ -394,7 +479,7 @@ class AppearancePreferences(context: Context) {
     val safeId = sanitizeFirestoreId(track.trackId)
     val entry = RecentTrackSummary.fromMusicTrack(track, System.currentTimeMillis())
     val updated =
-      dataStore.edit { prefs ->
+      editPrefs { prefs ->
         val existing = parseRecentTracksJson(prefs[Keys.RECENT_TRACKS_JSON].orEmpty())
         val merged =
           (listOf(entry) + existing.filterNot { it.trackId == safeId || it.title.equals(track.title, ignoreCase = true) })
@@ -410,8 +495,9 @@ class AppearancePreferences(context: Context) {
   suspend fun resetAllForAccountDeletion() {
     runCatching {
       File(appContext.filesDir, "avatars").deleteRecursively()
+      File(appContext.filesDir, "chat_wallpapers").deleteRecursively()
     }
-    dataStore.edit { prefs ->
+    editPrefs { prefs ->
       prefs.clear()
     }
     NotificationDispatchGuard.setNotificationsEnabled(appContext, true)

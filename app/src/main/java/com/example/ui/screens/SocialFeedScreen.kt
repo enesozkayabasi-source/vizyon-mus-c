@@ -72,6 +72,7 @@ import com.example.model.PublicProfile
 import com.example.model.RecentTrackSummary
 import com.example.model.StoryCardTheme
 import com.example.model.UiState
+import com.example.model.groupStoriesByUser
 import com.example.model.sanitizeFirestoreId
 import com.example.ui.components.ActivityCommentsSheet
 import com.example.ui.components.ActivityLikersModalSheet
@@ -403,7 +404,19 @@ fun SocialFeedScreen(
             publicListeners = filteredListeners,
             onOpenChatThread = { peer -> onOpenDirectChat(peer) },
             onOpenListenersTab = { selectedTab = SocialFeedTab.LISTENERS },
-            onDeleteChatThread = onDeleteDirectChat
+            onDeleteChatThread = onDeleteDirectChat,
+            onBlockUser = { peer ->
+              val peerUid = peer.userId.ifBlank { peer.id }
+              if (peerUid.isNotBlank()) {
+                onBlockUser(peerUid, peer.displayName, peer.handle, peer.photoUrl)
+              }
+            },
+            onReportUser = { peer ->
+              val peerUid = peer.userId.ifBlank { peer.id }
+              if (peerUid.isNotBlank()) {
+                onReportUser(peerUid, "USER", peerUid, peer.displayName)
+              }
+            }
           )
         }
       }
@@ -490,6 +503,16 @@ fun SocialFeedScreen(
               onOpenStoryViewer(story)
             } else {
               activeStoryForViewer = story
+            }
+          },
+          onStoryGroupClick = { group ->
+            val firstStory = group.stories.firstOrNull()
+            if (firstStory != null) {
+              if (onOpenStoryViewer != null) {
+                onOpenStoryViewer(firstStory)
+              } else {
+                activeStoryForViewer = firstStory
+              }
             }
           }
         )
@@ -760,18 +783,21 @@ fun SocialFeedScreen(
 
   // Dialog 5: Fullscreen Story Viewer
   activeStoryForViewer?.let { story ->
+    val storyGroups = remember(activeStories) { groupStoriesByUser(activeStories) }
     val isAuthor = story.userId == "local" || (!currentUserId.isNullOrBlank() && story.userId == currentUserId)
-    val authorProfile =
-      allListeners.firstOrNull { it.userId == story.userId }
+    val resolveAuthorProfile: (MusicStoryItem) -> PublicProfile = { item ->
+      allListeners.firstOrNull { it.userId == item.userId }
         ?: PublicProfile(
-          id = story.userId,
-          userId = story.userId,
-          displayName = story.userName.ifBlank { "Vizyon Dinleyicisi" },
-          handle = story.userHandle.ifBlank { "@vizyon" },
-          photoUrl = story.userAvatarUrl,
-          currentTrackTitle = story.trackTitle,
-          currentArtistName = story.artistName
+          id = item.userId,
+          userId = item.userId,
+          displayName = item.userName.ifBlank { "Vizyon Dinleyicisi" },
+          handle = item.userHandle.ifBlank { "@vizyon" },
+          photoUrl = item.userAvatarUrl,
+          currentTrackTitle = item.trackTitle,
+          currentArtistName = item.artistName
         )
+    }
+    val authorProfile = resolveAuthorProfile(story)
     StoryViewerDialog(
       story = story,
       isAuthor = isAuthor,
@@ -788,7 +814,21 @@ fun SocialFeedScreen(
       onReportAuthor =
         if (!isAuthor) {
           { onReportUser(story.userId, "STORY", story.id, story.userName) }
-        } else null
+        } else null,
+      storyGroups = storyGroups,
+      currentUserId = currentUserId,
+      onOpenAuthorProfileForStory = { item ->
+        selectedListenerForSheet = resolveAuthorProfile(item)
+      },
+      onMessageAuthorForStory = { item ->
+        onOpenDirectChat(resolveAuthorProfile(item))
+      },
+      onBlockAuthorForStory = { item ->
+        onBlockUser(item.userId, item.userName, item.userHandle, item.userAvatarUrl)
+      },
+      onReportAuthorForStory = { item ->
+        onReportUser(item.userId, "STORY", item.id, item.userName)
+      }
     )
   }
 

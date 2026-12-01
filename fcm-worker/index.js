@@ -129,6 +129,8 @@ function defaultBodyForType(type, trackTitle) {
       return "Paylaşımını yeniden paylaştı";
     case "STORY":
       return "Yeni bir müzik hikayesi paylaştı";
+    case "STORY_LIKE":
+      return "Müzik hikayeni beğendi ❤️";
     case "MESSAGE_REQUEST":
       return "Sana bir mesaj isteği gönderdi";
     case "VOICE_MESSAGE":
@@ -168,7 +170,7 @@ function channelForNotificationType(rawType) {
   if (type === "FOLLOW" || type === "FOLLOW_REQUEST") {
     return "vizyon_social_follows_v6";
   }
-  if (type === "STORY") {
+  if (type === "STORY" || type === "STORY_LIKE") {
     return "vizyon_social_stories_v6";
   }
   if (type === "LIKE" || type === "COMMENT" || type === "REPOST") {
@@ -182,7 +184,7 @@ function defaultTargetTypeForType(rawType) {
   if (type === "FOLLOW") return "PROFILE";
   if (type === "FOLLOW_REQUEST" || type === "MESSAGE_REQUEST") return "REQUESTS";
   if (type === "LIKE" || type === "COMMENT" || type === "REPOST") return "POST";
-  if (type === "STORY") return "STORY";
+  if (type === "STORY" || type === "STORY_LIKE") return "STORY";
   return "CHAT";
 }
 
@@ -234,7 +236,10 @@ function createWorkerTelemetry(projectId, databaseId) {
       sentCount: 0,
       skippedCount: 0,
       errorCount: 0,
+      sweepCount: 0,
       lastSentAt: null,
+      lastWakeAt: null,
+      lastSweepAt: null,
       lastError: null
     },
     indexUrls: []
@@ -344,23 +349,9 @@ async function processNotificationSnapshot(db, messaging, docSnap, telemetry = n
 
     const payload = {
       token: fcmToken,
-      notification: {
-        title: displayName,
-        body: bodyText
-      },
       android: {
         priority: "high",
-        ttl: 2419200000,
-        notification: {
-          channelId,
-          sound: "vizyon_notify_chime",
-          icon: "ic_notif_vizyon",
-          color: "#2979FF",
-          priority: "max",
-          defaultVibrateTimings: true,
-          visibility: "public",
-          tag: `notif_${notificationId}`
-        }
+        ttl: 2419200000
       },
       data: {
         notificationId,
@@ -488,19 +479,19 @@ function renderLegalHtml({ title, subtitle, bodyHtml }) {
 function buildPrivacyHtml(supportEmail) {
   return renderLegalHtml({
     title: "Gizlilik Politikası / Privacy Policy",
-    subtitle: "Son güncelleme / Last updated: 27 Kasım 2026 • Paket: com.vizyon.music",
+    subtitle: "Son güncelleme / Last updated: 28 Kasım 2026 • Sürüm 2.7.0 • Paket: com.vizyon.music",
     bodyHtml: `
       <h2>1. Toplanan Veriler ve Amaçları / Data Collected</h2>
       <ul>
         <li><strong>Google Kimlik Bilgileri (İsteğe Bağlı):</strong> Bulut yedekleme ve sosyal özellikler için Google ile giriş yaptığınızda adınız, e-posta adresiniz ve profil fotoğrafınız Firebase Authentication ve Firestore üzerinde yalnızca hesabınızı çalıştırmak için işlenir.</li>
         <li><strong>Kullanıcı İçeriği:</strong> Oluşturduğunuz çalma listeleri, müzik hikayeleri, yorumlar ve birebir metin/sesli mesajlar yalnızca sosyal akış ve sohbet teslimatı için saklanır.</li>
-        <li><strong>Cihaz Bildirim Anahtarı (FCM Token):</strong> Anlık bildirimleri açık tuttuğunuzda uygulama kapalıyken bildirim ulaştırmak için cihaz bildirim token'ı saklanır; bildirimleri kapattığınızda veya çıkış yaptığınızda temizlenir.</li>
+        <li><strong>Cihaz Bildirim Anahtarı (FCM Token) ve Satır İçi Yanıt:</strong> Anlık bildirimleri açık tuttuğunuzda uygulama kapalıyken bildirim ulaştırmak için cihaz bildirim token'ı saklanır ve yüksek öncelikli Data-Only FCM iletilir; bildirim çubuğundan gönderilen yanıtlar veya okundu işaretlemeleri yalnızca kullanıcı etkileşimiyle hesabınız üzerinden eşitlenir. Bildirimleri kapattığınızda, çıkış yaptığınızda veya hesabınızı sildiğinizde token temizlenir.</li>
       </ul>
       <h2>2. Uygulama İzinleri / Permissions</h2>
       <ul>
         <li><strong>Fotoğraf Seçimi (Sıfır Depolama İzni):</strong> Profil fotoğrafı Android Fotoğraf Seçici (Photo Picker) ile seçilir; <code>READ_MEDIA_IMAGES</code> veya <code>READ_EXTERNAL_STORAGE</code> izni istenmez.</li>
         <li><strong>Mikrofon (<code>RECORD_AUDIO</code>):</strong> Yalnızca sohbette Sesli Mesaj kaydetmeye bastığınızda çalışır; kayıt en fazla 30 saniyedir ve onayınız olmadan gönderilmez.</li>
-        <li><strong>Bildirimler (<code>POST_NOTIFICATIONS</code>):</strong> Yalnızca takip, beğeni, yorum ve mesaj bildirimlerini göstermek için kullanılır.</li>
+        <li><strong>Bildirimler (<code>POST_NOTIFICATIONS</code>):</strong> Yalnızca takip, beğeni, yorum ve mesaj bildirimlerini göstermek için kullanılır; kalıcı arka plan senkronizasyon servisi veya otomatik başlatma izni kullanılmaz.</li>
       </ul>
       <h2>3. Veri Paylaşımı ve Güvenlik / Data Sharing & Security</h2>
       <p>Reklam SDK'sı, analitik takipçisi veya veri satışı yoktur. Tüm aktarım HTTPS/TLS üzerinden şifreli yapılır; stüdyo kasa şifresi SHA-256 + rastgele tuz ile özetlenir.</p>
@@ -548,36 +539,128 @@ function buildTermsHtml(supportEmail) {
   });
 }
 
+async function sweepPendingNotifications(db, messaging, telemetry, reason = "periodic") {
+  let processed = 0;
+  const seenPaths = new Set();
+
+  const runQuery = async (query, shouldProcessDoc, label) => {
+    try {
+      const snap = await query.get();
+      if (!snap || !Array.isArray(snap.docs)) return;
+      for (const docSnap of snap.docs) {
+        const docPath = docSnap.ref && docSnap.ref.path ? docSnap.ref.path : docSnap.id;
+        if (seenPaths.has(docPath)) continue;
+        const data = docSnap.data() || {};
+        if (!shouldProcessDoc(data)) continue;
+        seenPaths.add(docPath);
+        processed += 1;
+        await processNotificationSnapshot(db, messaging, docSnap, telemetry);
+      }
+    } catch (err) {
+      if (telemetry) {
+        telemetry.stats.lastError = `[sweep:${label}] ${err.message || err}`;
+      }
+      if (err && err.code === 9 && telemetry) {
+        const url = extractConsoleUrl(err.message || "");
+        if (url && !telemetry.indexUrls.includes(url)) {
+          telemetry.indexUrls.push(url);
+        }
+      }
+      console.error(`[SWEEP ERROR:${label}]`, err.message || err);
+    }
+  };
+
+  await runQuery(
+    db.collectionGroup("notifications").where("sent", "==", false).limit(100),
+    (data) => data.sent !== true,
+    "sentQuery"
+  );
+
+  await runQuery(
+    db.collectionGroup("notifications").where("read", "==", false).limit(100),
+    (data) => !Object.prototype.hasOwnProperty.call(data, "sent"),
+    "legacyReadQuery"
+  );
+
+  if (telemetry) {
+    telemetry.stats.sweepCount += 1;
+    telemetry.stats.lastSweepAt = new Date().toISOString();
+  }
+  if (processed > 0 || reason === "wake" || reason === "startup") {
+    console.log(`[SWEEP:${reason}] taranan bekleyen bildirim=${processed}`);
+  }
+  return processed;
+}
+
 function startHttpServer(telemetry, options = {}) {
   const port =
     options.port !== undefined
       ? Number(options.port)
       : Number(process.env.PORT || 8080);
   const supportEmail = options.supportEmail || SUPPORT_EMAIL;
+  const onWake = typeof options.onWake === "function" ? options.onWake : null;
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
+    const method = (req.method || "GET").toUpperCase();
+    const isHead = method === "HEAD";
     const rawUrl = req.url || "/";
     const pathname = rawUrl.split("?")[0];
 
+    const sendResponse = (statusCode, contentType, bodyText) => {
+      res.writeHead(statusCode, { "Content-Type": contentType });
+      if (isHead) {
+        res.end();
+      } else {
+        res.end(bodyText);
+      }
+    };
+
     if (pathname === "/privacy" || pathname === "/privacy-policy") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(buildPrivacyHtml(supportEmail));
+      sendResponse(200, "text/html; charset=utf-8", buildPrivacyHtml(supportEmail));
       return;
     }
     if (pathname === "/account-deletion") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(buildAccountDeletionHtml(supportEmail));
+      sendResponse(200, "text/html; charset=utf-8", buildAccountDeletionHtml(supportEmail));
       return;
     }
     if (pathname === "/terms") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(buildTermsHtml(supportEmail));
+      sendResponse(200, "text/html; charset=utf-8", buildTermsHtml(supportEmail));
+      return;
+    }
+    if (pathname === "/wake") {
+      telemetry.stats.lastWakeAt = new Date().toISOString();
+      console.log(`[WAKE] HTTP ${method} /wake istegi alindi (${telemetry.stats.lastWakeAt})`);
+      let swept = 0;
+      if (onWake) {
+        try {
+          swept = await onWake();
+        } catch (err) {
+          console.warn("[WAKE ERROR]", err && err.message ? err.message : err);
+        }
+      }
+      sendResponse(
+        200,
+        "application/json; charset=utf-8",
+        JSON.stringify(
+          {
+            ok: true,
+            woke: true,
+            swept,
+            status: telemetry.listeners.sentQuery,
+            ...telemetry,
+            timestamp: new Date().toISOString()
+          },
+          null,
+          2
+        )
+      );
       return;
     }
     if (pathname === "/" || pathname === "/health") {
       const listenerHealthy = telemetry.listeners.sentQuery === "listening";
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(
+      sendResponse(
+        200,
+        "application/json; charset=utf-8",
         JSON.stringify(
           {
             ok: listenerHealthy,
@@ -592,8 +675,7 @@ function startHttpServer(telemetry, options = {}) {
       return;
     }
 
-    res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ ok: false, error: "Not Found" }));
+    sendResponse(404, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "Not Found" }));
   });
 
   server.listen(port, "0.0.0.0", () => {
@@ -680,7 +762,7 @@ function startWorker() {
   const messaging = getMessaging(app);
 
   console.log("==================================================");
-  console.log("Vizyon Muzik Harici FCM Worker Baslatildi");
+  console.log("Vizyon Muzik Harici FCM Worker Baslatildi (Data-Only High Priority)");
   console.log(`Firebase Project : ${FIREBASE_PROJECT_ID}`);
   console.log(`Firestore DB     : ${FIRESTORE_DATABASE_ID}`);
   console.log(`Credential Source: ${source}`);
@@ -688,7 +770,9 @@ function startWorker() {
   console.log("Dinleyici 2      : collectionGroup('notifications').where('read', '==', false) [eski APK]");
   console.log("==================================================");
 
-  const httpServer = startHttpServer(telemetry);
+  const httpServer = startHttpServer(telemetry, {
+    onWake: () => sweepPendingNotifications(db, messaging, telemetry, "wake")
+  });
   let shuttingDown = false;
   const isShuttingDown = () => shuttingDown;
 
@@ -713,9 +797,20 @@ function startWorker() {
     isShuttingDown
   });
 
+  void sweepPendingNotifications(db, messaging, telemetry, "startup");
+  const sweepTimer = setInterval(() => {
+    if (!shuttingDown) {
+      void sweepPendingNotifications(db, messaging, telemetry, "periodic");
+    }
+  }, 25000);
+  if (typeof sweepTimer.unref === "function") {
+    sweepTimer.unref();
+  }
+
   const shutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(sweepTimer);
     console.log(`\n[SHUTDOWN] ${signal} alindi, Firestore dinleyicileri ve HTTP sunucusu kapatiliyor...`);
     stopSentListener();
     stopLegacyReadListener();
@@ -743,5 +838,6 @@ module.exports = {
   createWorkerTelemetry,
   claimNotificationAtomically,
   processNotificationSnapshot,
+  sweepPendingNotifications,
   startHttpServer
 };

@@ -53,7 +53,6 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.ArtistSummary
 import com.example.model.MusicCategory
-import com.example.model.MusicCategoryGroup
 import com.example.model.MusicTrack
 import com.example.model.UiState
 import com.example.model.sanitizeFirestoreId
@@ -92,7 +91,6 @@ fun DiscoverScreen(
   onShareTrack: (MusicTrack) -> Unit,
   onOpenStudio: () -> Unit
 ) {
-  var selectedCategoryGroup by remember { mutableStateOf<MusicCategoryGroup?>(null) }
   var selectedCategory by remember { mutableStateOf<MusicCategory?>(null) }
 
   LazyColumn(
@@ -233,9 +231,9 @@ fun DiscoverScreen(
                 val statusLabel =
                   when {
                     isAutoRefreshing -> "Yenileniyor..."
-                    lastCatalogRefreshMs <= 0L -> "30 dk oto yenileme"
-                    minsAgo == 0L -> "Az önce • 30 dk oto"
-                    else -> "${minsAgo} dk önce • 30 dk oto"
+                    lastCatalogRefreshMs <= 0L -> "1 saat oto yenileme"
+                    minsAgo == 0L -> "Az önce • 1 saat oto"
+                    else -> "${minsAgo} dk önce • 1 saat oto"
                   }
                 Text(
                   text = statusLabel,
@@ -402,45 +400,18 @@ fun DiscoverScreen(
           }
         }
 
-        // Music Genre / Mood Filter Chips with Turkish Music categorization
+        // Music Genre / Mood Filter Chips (ordered by user's genre preferences & listening history)
         item {
-          val visibleCategories =
-            remember(selectedCategoryGroup) {
-              if (selectedCategoryGroup == null) MusicCategory.entries
-              else MusicCategory.entries.filter { it.group == selectedCategoryGroup }
-            }
+          val visibleCategories = remember { MusicCategory.entries }
           Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             StudioSectionHeader(
-              title = "Kategoriler & Türk Müziği Seçkisi",
-              subtitle = "Türkçe Pop, Rap, Anadolu Rock, Arabesk, Halk & Sanat Müziği ve daha fazlası"
+              title = "Şarkı Türleri",
+              subtitle = "Tercih ettiğin türlere göre keşfet veya buradan anlık tür seç"
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              item {
-                StudioInteractiveChip(
-                  label = "Tümü (${MusicCategory.entries.size})",
-                  selected = selectedCategoryGroup == null,
-                  onClick = {
-                    selectedCategoryGroup = null
-                    selectedCategory = null
-                  },
-                  modifier = Modifier.testTag("category_group_ALL")
-                )
-              }
-              items(listOf(MusicCategoryGroup.TURKISH, MusicCategoryGroup.GLOBAL)) { group ->
-                StudioInteractiveChip(
-                  label = group.label,
-                  selected = selectedCategoryGroup == group,
-                  onClick = {
-                    selectedCategoryGroup = if (selectedCategoryGroup == group) null else group
-                    if (selectedCategory != null && selectedCategoryGroup != null && selectedCategory?.group != selectedCategoryGroup) {
-                      selectedCategory = null
-                    }
-                  },
-                  modifier = Modifier.testTag("category_group_${group.name}")
-                )
-              }
-            }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.testTag("discover_genres_row")
+            ) {
               item {
                 StudioInteractiveChip(
                   label = "Karışık",
@@ -463,13 +434,10 @@ fun DiscoverScreen(
           }
         }
 
+        val activeCategory = selectedCategory
         val filteredTracks =
-          if (selectedCategory != null) {
-            val matching = data.tracks.filter { it.categoryTag == selectedCategory!!.label }
-            matching.ifEmpty { data.tracks }
-          } else if (selectedCategoryGroup != null) {
-            val groupLabels = MusicCategory.entries.filter { it.group == selectedCategoryGroup }.map { it.label }.toSet()
-            val matching = data.tracks.filter { it.categoryTag in groupLabels }
+          if (activeCategory != null) {
+            val matching = data.tracks.filter { it.categoryTag == activeCategory.label }
             matching.ifEmpty { data.tracks }
           } else {
             data.tracks

@@ -3,6 +3,7 @@ package com.example.model
 import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
@@ -312,6 +313,7 @@ data class DirectChatThread(
   val lastTrackTitle: String = "",
   val lastSenderId: String = "",
   val lastMessageAtMillis: Long = 0L,
+  val lastReadAtBy: Map<String, Long> = emptyMap(),
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -326,12 +328,17 @@ data class DirectChatThread(
 
   fun peerAvatar(myUid: String): String =
     participantAvatars[peerIdFor(myUid)].orEmpty()
+
+  fun peerLastReadAtMillis(myUid: String): Long =
+    lastReadAtBy[peerIdFor(myUid)] ?: 0L
 }
 
 enum class DirectMessageType {
   TEXT,
   TRACK,
-  VOICE;
+  VOICE,
+  STICKER,
+  STORY_REPLY;
 
   companion object {
     fun fromRaw(raw: String?): DirectMessageType =
@@ -351,6 +358,8 @@ data class DirectChatMessage(
   val participantIds: List<String> = emptyList(),
   val text: String = "",
   val messageType: String = DirectMessageType.TEXT.name,
+  val stickerId: String = "",
+  val reactions: Map<String, String> = emptyMap(),
   val audioBase64: String = "",
   val audioDurationMs: Long = 0L,
   val trackId: String = "",
@@ -359,14 +368,34 @@ data class DirectChatMessage(
   val albumArtUrl: String = "",
   val youtubeVideoId: String = "",
   val source: String = TrackSource.HYBRID.name,
+  val storyId: String = "",
+  val storyOwnerId: String = "",
+  val storyOwnerName: String = "",
+  val storyTheme: String = "",
+  val storyNote: String = "",
+  val deletedForEveryone: Boolean = false,
+  val deletedAtMillis: Long = 0L,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+  @get:Exclude
   val isVoiceMessage: Boolean
-    get() = DirectMessageType.fromRaw(messageType) == DirectMessageType.VOICE && audioBase64.isNotBlank()
+    get() = !deletedForEveryone && DirectMessageType.fromRaw(messageType) == DirectMessageType.VOICE && audioBase64.isNotBlank()
+
+  @get:Exclude
+  val isStickerMessage: Boolean
+    get() = !deletedForEveryone && DirectMessageType.fromRaw(messageType) == DirectMessageType.STICKER && stickerId.isNotBlank()
+
+  @get:Exclude
+  val isStoryReplyMessage: Boolean
+    get() = !deletedForEveryone && DirectMessageType.fromRaw(messageType) == DirectMessageType.STORY_REPLY
+
+  @get:Exclude
+  val hasTombstone: Boolean
+    get() = deletedForEveryone
 
   fun toAttachedTrack(): MusicTrack? {
-    if (trackTitle.isBlank()) return null
+    if (deletedForEveryone || trackTitle.isBlank()) return null
     return MusicTrack(
       trackId = trackId.ifBlank { sanitizeFirestoreId("chat_${trackTitle}_${artistName}") },
       title = trackTitle,
@@ -409,6 +438,42 @@ data class SavedTrack(
       source = TrackSource.fromRaw(source)
     )
 }
+
+data class UserStoryGroup(
+  val userId: String,
+  val userName: String,
+  val userHandle: String,
+  val userAvatarUrl: String,
+  val stories: List<MusicStoryItem>
+) {
+  val latestStory: MusicStoryItem get() = stories.last()
+}
+
+fun groupStoriesByUser(stories: List<MusicStoryItem>): List<UserStoryGroup> {
+  if (stories.isEmpty()) return emptyList()
+  val byUser = LinkedHashMap<String, MutableList<MusicStoryItem>>()
+  stories.forEach { story ->
+    val key = story.userId.ifBlank { story.id }
+    byUser.getOrPut(key) { mutableListOf() }.add(story)
+  }
+  return byUser.entries.map { (uid, list) ->
+    val ordered = list.sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+    val newest = ordered.last()
+    UserStoryGroup(
+      userId = uid,
+      userName = newest.userName,
+      userHandle = newest.userHandle,
+      userAvatarUrl = newest.userAvatarUrl,
+      stories = ordered
+    )
+  }.sortedByDescending { it.latestStory.createdAt?.toDate()?.time ?: 0L }
+}
+
+data class PlaybackHistoryRecord(
+  val track: MusicTrack,
+  val playedAtMs: Long,
+  val playCount: Int = 1
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -493,6 +558,18 @@ data class ActivityLikeUser(
 
 @Keep
 @IgnoreExtraProperties
+data class StoryLikeUser(
+  @DocumentId val id: String = "",
+  val userId: String = "",
+  val displayName: String = "",
+  val handle: String = "",
+  val photoUrl: String = "",
+  @ServerTimestamp val createdAt: Timestamp? = null,
+  @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class ArtistFanPost(
   @DocumentId val id: String = "",
   val artistId: String = "",
@@ -542,6 +619,7 @@ data class MusicStoryItem(
   val note: String = "",
   val cardTheme: String = StoryCardTheme.NEON_WAVE.name,
   val visibility: String = "PUBLIC",
+  val likesCount: Long = 0L,
   val expiresAtMillis: Long = 0L,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
@@ -565,6 +643,7 @@ enum class NotificationType(val label: String) {
   COMMENT("Yeni Yorum"),
   REPOST("Yeniden Paylaşım"),
   STORY("Yeni Hikaye"),
+  STORY_LIKE("Hikaye Beğenisi"),
   MESSAGE("Yeni Mesaj"),
   FOLLOW_REQUEST("Takip İsteği"),
   MESSAGE_REQUEST("Mesaj İsteği"),
@@ -651,8 +730,20 @@ data class MessageRequest(
   val recipientId: String = "",
   val previewText: String = "",
   val messageType: String = DirectMessageType.TEXT.name,
+  val stickerId: String = "",
   val audioBase64: String = "",
   val audioDurationMs: Long = 0L,
+  val trackId: String = "",
+  val trackTitle: String = "",
+  val artistName: String = "",
+  val albumArtUrl: String = "",
+  val youtubeVideoId: String = "",
+  val source: String = "",
+  val storyId: String = "",
+  val storyOwnerId: String = "",
+  val storyOwnerName: String = "",
+  val storyTheme: String = "",
+  val storyNote: String = "",
   val status: String = RequestStatus.PENDING.name,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
@@ -698,6 +789,11 @@ fun sanitizeFirestoreId(raw: String): String {
 
 fun formatRelativeTimeTr(timestamp: Timestamp?, nowMillis: Long = System.currentTimeMillis()): String {
   val millis = timestamp?.toDate()?.time ?: return "az önce"
+  return formatRelativeTimeTr(millis, nowMillis)
+}
+
+fun formatRelativeTimeTr(millis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+  if (millis <= 0L) return "az önce"
   val diffSec = ((nowMillis - millis) / 1000L).coerceAtLeast(0L)
   return when {
     diffSec < 60L -> "az önce"

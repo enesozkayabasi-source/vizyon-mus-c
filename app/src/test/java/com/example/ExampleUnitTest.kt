@@ -567,4 +567,71 @@ class ExampleUnitTest {
     assertFalse(manager.state.value.isPlaying)
     assertEquals("Video çözümlenemedi", manager.state.value.playbackMessage)
   }
+
+  @Test
+  fun directChatThread_peerLastReadAtMillis_returnsPeerTimestampOnly() {
+    val thread =
+      com.example.model.DirectChatThread(
+        chatId = "u1__u2",
+        participantIds = listOf("u1", "u2"),
+        lastReadAtBy = mapOf("u1" to 1_000L, "u2" to 2_500L)
+      )
+    assertEquals(2_500L, thread.peerLastReadAtMillis("u1"))
+    assertEquals(1_000L, thread.peerLastReadAtMillis("u2"))
+    val singleSide =
+      com.example.model.DirectChatThread(
+        chatId = "u1__u2",
+        participantIds = listOf("u1", "u2"),
+        lastReadAtBy = mapOf("u1" to 5_000L)
+      )
+    assertEquals(0L, singleSide.peerLastReadAtMillis("u1"))
+  }
+
+  @Test
+  fun chatAppearanceEnums_fromRawFallbacksWorkSafely() {
+    assertEquals(
+      com.example.model.ChatBackgroundTheme.AURORA_WAVE,
+      com.example.model.ChatBackgroundTheme.fromRaw("aurora_wave")
+    )
+    assertEquals(
+      com.example.model.ChatBackgroundTheme.STUDIO_DEFAULT,
+      com.example.model.ChatBackgroundTheme.fromRaw("unknown_theme")
+    )
+    assertEquals(
+      com.example.model.ChatBubbleStyle.STUDIO_GRADIENT,
+      com.example.model.ChatBubbleStyle.fromRaw("studio_gradient")
+    )
+    assertEquals(
+      com.example.model.ChatBubbleStyle.ADAPTIVE_GLASS,
+      com.example.model.ChatBubbleStyle.fromRaw("unknown_bubble")
+    )
+  }
+
+  @Test
+  fun resolveAdaptiveBubbleColors_producesReadablePaletteAcrossStyles() {
+    val darkScheme = androidx.compose.material3.darkColorScheme()
+    val lightScheme = androidx.compose.material3.lightColorScheme()
+
+    val gradientPalette =
+      com.example.ui.components.resolveAdaptiveBubbleColors(
+        style = com.example.model.ChatBubbleStyle.STUDIO_GRADIENT,
+        bgTheme = com.example.model.ChatBackgroundTheme.OCEAN_DEPTH,
+        hasCustomWallpaper = false,
+        colorScheme = darkScheme,
+        isDarkSurface = true
+      )
+    assertNotNull(gradientPalette.myGradientBrush)
+    assertEquals(androidx.compose.ui.graphics.Color.White, gradientPalette.myTextColor)
+
+    val lightDefaultPalette =
+      com.example.ui.components.resolveAdaptiveBubbleColors(
+        style = com.example.model.ChatBubbleStyle.ADAPTIVE_GLASS,
+        bgTheme = com.example.model.ChatBackgroundTheme.STUDIO_DEFAULT,
+        hasCustomWallpaper = false,
+        colorScheme = lightScheme,
+        isDarkSurface = false
+      )
+    assertEquals(lightScheme.onSurface, lightDefaultPalette.myTextColor)
+    assertEquals(lightScheme.onSurface, lightDefaultPalette.peerTextColor)
+  }
 }

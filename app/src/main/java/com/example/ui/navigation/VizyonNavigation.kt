@@ -4,23 +4,38 @@ import android.webkit.WebView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Explore
@@ -31,7 +46,9 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -80,6 +97,7 @@ import com.example.model.MusicTrack
 import com.example.model.PlaylistCoverStyle
 import com.example.model.PublicProfile
 import com.example.model.UiState
+import com.example.model.groupStoriesByUser
 import com.example.model.sanitizeFirestoreId
 import com.example.notifications.VizyonNotificationHelper
 import com.example.ui.components.AddToPlaylistDialog
@@ -149,6 +167,7 @@ private fun tabOrderFor(dest: NavDestination?): Int =
     else -> 0
   }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VizyonMainShell(
   currentUserId: String?,
@@ -179,6 +198,7 @@ fun VizyonMainShell(
   val inspectedFollowersState by viewModel.inspectedFollowersState.collectAsStateWithLifecycle()
   val directChatsState by viewModel.directChatsState.collectAsStateWithLifecycle()
   val activeChatPeer by viewModel.activeChatPeer.collectAsStateWithLifecycle()
+  val activeChatThread by viewModel.activeChatThreadState.collectAsStateWithLifecycle()
   val activeChatMessagesState by viewModel.activeChatMessagesState.collectAsStateWithLifecycle()
   val followedArtistsState by viewModel.followedArtistsState.collectAsStateWithLifecycle()
   val activityFeedState by viewModel.activityFeedState.collectAsStateWithLifecycle()
@@ -186,6 +206,7 @@ fun VizyonMainShell(
   val activityLikersState by viewModel.activityLikersState.collectAsStateWithLifecycle()
   val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
   val selfRecentTracks by viewModel.selfRecentTracksState.collectAsStateWithLifecycle()
+  val playbackHistory by viewModel.playbackHistoryState.collectAsStateWithLifecycle()
   val isAutoRefreshingCatalog by viewModel.isAutoRefreshingCatalog.collectAsStateWithLifecycle()
   val pendingDeepLink by viewModel.pendingDeepLink.collectAsStateWithLifecycle()
   val likedActivityIds by viewModel.likedActivityIdsInSession.collectAsStateWithLifecycle()
@@ -332,11 +353,11 @@ fun VizyonMainShell(
     Scaffold(
       containerColor = Color.Transparent,
       contentColor = MaterialTheme.colorScheme.onBackground,
-      contentWindowInsets = WindowInsets.safeDrawing,
+      contentWindowInsets = if (activeChatPeer != null) WindowInsets.systemBars else WindowInsets.safeDrawing,
       snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
       bottomBar = {
         Column {
-          if (sharedWebView != null && playbackState.currentTrack != null && !showNowPlaying) {
+          if (sharedWebView != null && playbackState.currentTrack != null && !showNowPlaying && activeChatPeer == null && artistDetailState == null) {
             MiniPlayerBar(
               playbackState = playbackState,
               sharedWebView = sharedWebView,
@@ -658,7 +679,10 @@ fun VizyonMainShell(
                 onToggleFavorite = { viewModel.toggleFavorite(it) },
                 onAddToQueue = { viewModel.addToQueue(it) },
                 onOpenPlaylistPicker = { playlistPickerTrack = it },
-                onShareTrack = { shareDialogTrack = it }
+                onShareTrack = { shareDialogTrack = it },
+                playbackHistory = playbackHistory,
+                onRemoveHistoryItem = { viewModel.removePlaybackHistoryItem(it) },
+                onClearHistory = { viewModel.clearPlaybackHistory() }
               )
             }
             composable<StudioRoute> {
@@ -687,8 +711,8 @@ fun VizyonMainShell(
                 onOpenNotifications = { showNotificationInbox = true },
                 onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
                 onShareTrackAsStory = { tr -> storyStudioTrackOverlay = tr },
-                onSaveProfile = { name, handle, bio, share ->
-                  viewModel.updateUserProfile(name, handle, bio, share)
+                onSaveProfile = { name, handle, bio, share, reqApproval ->
+                  viewModel.updateUserProfile(name, handle, bio, share, reqApproval)
                 },
                 onSaveVaultPasscode = { passcode, rememberMe, lockOnLaunch ->
                   viewModel.updateVaultPasscode(passcode, rememberMe, lockOnLaunch)
@@ -754,8 +778,227 @@ fun VizyonMainShell(
           onOpenPlaylistPicker = { playlistPickerTrack = it },
           onShareTrack = { shareDialogTrack = it },
           onPostFanMessage = { artId, msg, tag -> viewModel.postFanMessage(artId, msg, tag) },
-          onCheerFanPost = { artId, post -> viewModel.cheerFanPost(artId, post) }
+          onCheerFanPost = { artId, post -> viewModel.cheerFanPost(artId, post) },
+          bottomOverlayContent =
+            if (sharedWebView != null && playbackState.currentTrack != null && !showNowPlaying && activeChatPeer == null && !isVaultLocked) {
+              {
+                MiniPlayerBar(
+                  playbackState = playbackState,
+                  sharedWebView = sharedWebView,
+                  onIFrameLoadFailure = { viewModel.onYouTubeIFrameLoadFailure(it) },
+                  onRetryVideo = { viewModel.retryCurrentTrackVideo() },
+                  onExpandClick = {
+                    if (isVaultLocked) return@MiniPlayerBar
+                    val track = playbackState.currentTrack
+                    if (track != null) {
+                      if (track.youtubeVideoId.isBlank() && playbackState.activeVideoId.isBlank()) {
+                        viewModel.playTrack(track, playbackState.queue)
+                      }
+                      showNowPlaying = true
+                    }
+                  },
+                  onPlayPauseClick = { if (!isVaultLocked) viewModel.togglePlayPause() },
+                  onNextClick = { if (!isVaultLocked) viewModel.skipNext() },
+                  onDismissSwipe = { if (!isVaultLocked) viewModel.stopAndDismissPlayer() },
+                  modifier = Modifier.fillMaxWidth().testTag("artist_profile_mini_player")
+                )
+              }
+            } else {
+              null
+            }
         )
+      }
+    }
+
+    // Embedded Direct Chat Overlay with slide-down Top Mini Video Player
+    AnimatedVisibility(
+      visible = activeChatPeer != null && !isVaultLocked,
+      enter =
+        slideInVertically(tween(180, easing = overlayEase)) { it / 16 } +
+          fadeIn(tween(170, easing = overlayEase)),
+      exit = fadeOut(tween(120, easing = overlayEase))
+    ) {
+      activeChatPeer?.let { peer ->
+        val rawPeerId = peer.userId.ifBlank { peer.id }
+        val peerSafeId = if (rawPeerId.isNotBlank()) sanitizeFirestoreId(rawPeerId) else ""
+        val favTracks =
+          ((favoritesState as? UiState.Success)?.data ?: emptyList()).map { it.toMusicTrack() }
+        val catalogTracks =
+          (catalogState as? UiState.Success<HomeCatalogData>)?.data?.tracks.orEmpty()
+        val dmCandidateTracks =
+          remember(favTracks, catalogTracks) {
+            (favTracks + catalogTracks).distinctBy { it.trackId }.take(8)
+          }
+        val hasPendingMsgReq =
+          peerSafeId.isNotBlank() && "message_${peerSafeId}::PENDING" in outgoingRequestKeys
+
+        Column(
+          modifier =
+            Modifier.fillMaxSize()
+              .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f))
+              .statusBarsPadding()
+              .consumeWindowInsets(WindowInsets.statusBars)
+              .testTag("chat_overlay_container")
+        ) {
+          if (!showNowPlaying) {
+            if (sharedWebView != null && playbackState.currentTrack != null) {
+              MiniPlayerBar(
+                playbackState = playbackState,
+                sharedWebView = sharedWebView,
+                onIFrameLoadFailure = { viewModel.onYouTubeIFrameLoadFailure(it) },
+                onRetryVideo = { viewModel.retryCurrentTrackVideo() },
+                onExpandClick = {
+                  if (isVaultLocked) return@MiniPlayerBar
+                  val track = playbackState.currentTrack
+                  if (track != null) {
+                    if (track.youtubeVideoId.isBlank() && playbackState.activeVideoId.isBlank()) {
+                      viewModel.playTrack(track, playbackState.queue)
+                    }
+                    showNowPlaying = true
+                  }
+                },
+                onPlayPauseClick = { if (!isVaultLocked) viewModel.togglePlayPause() },
+                onNextClick = { if (!isVaultLocked) viewModel.skipNext() },
+                onDismissSwipe = { if (!isVaultLocked) viewModel.stopAndDismissPlayer() },
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp).testTag("chat_top_mini_player")
+              )
+            } else {
+              val quickStarterTrack = dmCandidateTracks.firstOrNull()
+              Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(18.dp),
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .border(
+                      1.dp,
+                      MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                      RoundedCornerShape(18.dp)
+                    )
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable {
+                      if (quickStarterTrack != null) {
+                        viewModel.playTrack(quickStarterTrack, dmCandidateTracks)
+                      } else {
+                        viewModel.closeDirectChat()
+                      }
+                    }
+                    .testTag("chat_top_idle_player_bar")
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                  Box(
+                    contentAlignment = Alignment.Center,
+                    modifier =
+                      Modifier.size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                  ) {
+                    Icon(
+                      imageVector = if (quickStarterTrack != null) Icons.Rounded.PlayArrow else Icons.Rounded.MusicNote,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(19.dp)
+                    )
+                  }
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text =
+                        if (quickStarterTrack != null) "Sohbet ederken müzik & klip aç"
+                        else "Vizyon Stüdyo • Müzik Hazır",
+                      style = MaterialTheme.typography.labelLarge,
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                      text =
+                        if (quickStarterTrack != null) "${quickStarterTrack.title} • ${quickStarterTrack.artistName}"
+                        else "Keşfet'ten bir parça başlattığında burada görünür",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            DirectChatThreadSheet(
+              peer = peer,
+              currentUserId = currentUserId,
+              isFollowerOrFollowing = peerSafeId.isNotBlank() && (peerSafeId in myFollowingIds || peerSafeId in myFollowerIds),
+              isBlockedByPeer = isBlockedByActivePeer,
+              messagesState = activeChatMessagesState,
+              currentTrack = playbackState.currentTrack,
+              candidateTracks = dmCandidateTracks,
+              onDismiss = { viewModel.closeDirectChat() },
+              onSendMessage = { txt, tr -> viewModel.sendDirectMessage(txt, tr) },
+              onPlayTrack = { tr -> viewModel.playTrack(tr, dmCandidateTracks) },
+              onDeleteChatThread = {
+                if (peerSafeId.isNotBlank()) viewModel.deleteDirectChat(peerSafeId)
+              },
+              onDeleteMessage = { msg ->
+                if (peerSafeId.isNotBlank()) viewModel.deleteDirectMessage(peerSafeId, msg.id)
+              },
+              onDeleteMessageForEveryone = { msg ->
+                if (peerSafeId.isNotBlank()) viewModel.deleteDirectMessageForEveryone(peerSafeId, msg.id)
+              },
+              hasPendingMessageRequest = hasPendingMsgReq,
+              onSendVoiceMessage = { b64, dur -> viewModel.sendVoiceDirectMessage(b64, dur) },
+              onSendMessageRequest = { txt ->
+                viewModel.sendMessageRequest(peer = peer, previewText = txt, messageType = DirectMessageType.TEXT)
+              },
+              onSendVoiceMessageRequest = { b64, dur ->
+                viewModel.sendMessageRequest(
+                  peer = peer,
+                  previewText = "",
+                  messageType = DirectMessageType.VOICE,
+                  audioBase64 = b64,
+                  audioDurationMs = dur
+                )
+              },
+              onBlockUser = {
+                if (peerSafeId.isNotBlank()) {
+                  pendingBlockTarget = BlockTargetUser(peerSafeId, peer.displayName, peer.handle, peer.photoUrl)
+                }
+              },
+              onReportUser = {
+                if (peerSafeId.isNotBlank()) {
+                  pendingReportTarget =
+                    ReportTargetUser(
+                      targetUserId = peerSafeId,
+                      targetType = "USER",
+                      targetId = peerSafeId,
+                      displayName = peer.displayName,
+                      handle = peer.handle,
+                      avatarUrl = peer.photoUrl
+                    )
+                }
+              },
+              onNotifyMessage = { viewModel.notifyUser(it) },
+              embeddedInWindow = true,
+              appearance = appearance,
+              chatThread = activeChatThread,
+              onOpenPeerProfile = {
+                if (peerSafeId.isNotBlank()) {
+                  viewModel.closeDirectChat()
+                  viewModel.openListenerProfileById(peerSafeId)
+                }
+              },
+              onSelectChatBackground = { viewModel.updateChatBackgroundTheme(it) },
+              onSelectChatBubbleStyle = { viewModel.updateChatBubbleStyle(it) },
+              onPickChatWallpaper = { viewModel.updateChatWallpaperFromUri(context, it) },
+              onResetChatWallpaper = { viewModel.resetChatWallpaper() }
+            )
+          }
+        }
       }
     }
 
@@ -807,6 +1050,15 @@ fun VizyonMainShell(
             viewModel.handleNotificationTap(notif)
           },
           onMarkAllRead = { viewModel.markAllNotificationsRead() },
+          onMarkNotificationRead = { notif -> viewModel.markNotificationRead(notif.id) },
+          onMarkNotificationsRead = { list -> viewModel.markNotificationsReadBatch(list.map { it.id }) },
+          onReplyNotification = { notif ->
+            showNotificationInbox = false
+            viewModel.handleNotificationReply(notif)
+          },
+          onSendInlineReply = { notif, replyText, groupedIds ->
+            viewModel.sendQuickReplyFromPanel(notif, replyText, groupedIds)
+          },
           onDeleteNotification = { notif -> viewModel.deleteNotification(notif.id) },
           onClearAllNotifications = { viewModel.clearAllNotifications() },
           onPermissionResultMessage = { viewModel.notifyUser(it) }
@@ -889,79 +1141,11 @@ fun VizyonMainShell(
         )
       }
 
-      activeChatPeer?.let { peer ->
-        val rawPeerId = peer.userId.ifBlank { peer.id }
-        val peerSafeId = if (rawPeerId.isNotBlank()) sanitizeFirestoreId(rawPeerId) else ""
-        val favTracks =
-          ((favoritesState as? UiState.Success)?.data ?: emptyList()).map { it.toMusicTrack() }
-        val catalogTracks =
-          (catalogState as? UiState.Success<HomeCatalogData>)?.data?.tracks.orEmpty()
-        val dmCandidateTracks =
-          remember(favTracks, catalogTracks) {
-            (favTracks + catalogTracks).distinctBy { it.trackId }.take(8)
-          }
-        val hasPendingMsgReq =
-          peerSafeId.isNotBlank() && "message_${peerSafeId}::PENDING" in outgoingRequestKeys
-        DirectChatThreadSheet(
-          peer = peer,
-          currentUserId = currentUserId,
-          isFollowerOrFollowing = peerSafeId.isNotBlank() && (peerSafeId in myFollowingIds || peerSafeId in myFollowerIds),
-          isBlockedByPeer = isBlockedByActivePeer,
-          messagesState = activeChatMessagesState,
-          currentTrack = playbackState.currentTrack,
-          candidateTracks = dmCandidateTracks,
-          onDismiss = { viewModel.closeDirectChat() },
-          onSendMessage = { txt, tr -> viewModel.sendDirectMessage(txt, tr) },
-          onPlayTrack = { tr ->
-            viewModel.closeDirectChat()
-            viewModel.playTrack(tr)
-          },
-          onDeleteChatThread = {
-            if (peerSafeId.isNotBlank()) viewModel.deleteDirectChat(peerSafeId)
-          },
-          onDeleteMessage = { msg ->
-            if (peerSafeId.isNotBlank()) viewModel.deleteDirectMessage(peerSafeId, msg.id)
-          },
-          hasPendingMessageRequest = hasPendingMsgReq,
-          onSendVoiceMessage = { b64, dur -> viewModel.sendVoiceDirectMessage(b64, dur) },
-          onSendMessageRequest = { txt ->
-            viewModel.sendMessageRequest(peer = peer, previewText = txt, messageType = DirectMessageType.TEXT)
-          },
-          onSendVoiceMessageRequest = { b64, dur ->
-            viewModel.sendMessageRequest(
-              peer = peer,
-              previewText = "",
-              messageType = DirectMessageType.VOICE,
-              audioBase64 = b64,
-              audioDurationMs = dur
-            )
-          },
-          onBlockUser = {
-            if (peerSafeId.isNotBlank()) {
-              pendingBlockTarget = BlockTargetUser(peerSafeId, peer.displayName, peer.handle, peer.photoUrl)
-            }
-          },
-          onReportUser = {
-            if (peerSafeId.isNotBlank()) {
-              pendingReportTarget =
-                ReportTargetUser(
-                  targetUserId = peerSafeId,
-                  targetType = "USER",
-                  targetId = peerSafeId,
-                  displayName = peer.displayName,
-                  handle = peer.handle,
-                  avatarUrl = peer.photoUrl
-                )
-            }
-          },
-          onNotifyMessage = { viewModel.notifyUser(it) }
-        )
-      }
-
       inspectedFollowUserId?.let { targetUid ->
         val listeners = (publicListenersState as? UiState.Success)?.data.orEmpty()
+        val isOwnCommunity = targetUid == currentUserId || targetUid == "local"
         val targetLabel =
-          if (targetUid == currentUserId || targetUid == "local") {
+          if (isOwnCommunity) {
             "$userName • Topluluğum"
           } else {
             listeners.firstOrNull { sanitizeFirestoreId(it.userId.ifBlank { it.id }) == targetUid }?.displayName
@@ -985,7 +1169,10 @@ fun VizyonMainShell(
           onOpenChatById = { uidToChat ->
             viewModel.closeInspectFollowLists()
             viewModel.openDirectChatById(uidToChat)
-          }
+          },
+          blockedUsers = blockedUsers,
+          isOwnCommunity = isOwnCommunity,
+          onUnblockUser = { viewModel.unblockUser(it) }
         )
       }
 
@@ -1042,20 +1229,24 @@ fun VizyonMainShell(
       exit = fadeOut(animationSpec = tween(160))
     ) {
       activeStoryForViewer?.let { story ->
+        val activeStoriesList = (storiesState as? UiState.Success)?.data.orEmpty()
+        val storyGroups = remember(activeStoriesList) { groupStoriesByUser(activeStoriesList) }
         val isAuthor =
           story.userId == "local" || (!currentUserId.isNullOrBlank() && story.userId == currentUserId)
         val listeners = (publicListenersState as? UiState.Success)?.data.orEmpty()
-        val authorProfile =
-          listeners.firstOrNull { it.userId == story.userId }
+        val resolveAuthorProfile: (MusicStoryItem) -> PublicProfile = { item ->
+          listeners.firstOrNull { it.userId == item.userId }
             ?: PublicProfile(
-              id = story.userId,
-              userId = story.userId,
-              displayName = story.userName.ifBlank { "Vizyon Dinleyicisi" },
-              handle = story.userHandle.ifBlank { "@vizyon" },
-              photoUrl = story.userAvatarUrl,
-              currentTrackTitle = story.trackTitle,
-              currentArtistName = story.artistName
+              id = item.userId,
+              userId = item.userId,
+              displayName = item.userName.ifBlank { "Vizyon Dinleyicisi" },
+              handle = item.userHandle.ifBlank { "@vizyon" },
+              photoUrl = item.userAvatarUrl,
+              currentTrackTitle = item.trackTitle,
+              currentArtistName = item.artistName
             )
+        }
+        val authorProfile = resolveAuthorProfile(story)
         StoryViewerOverlay(
           story = story,
           isAuthor = isAuthor,
@@ -1065,7 +1256,6 @@ fun VizyonMainShell(
             viewModel.playTrack(tr)
           },
           onDeleteStory = { storyId ->
-            activeStoryForViewer = null
             viewModel.deleteStory(storyId)
           },
           onNotifyMessage = { viewModel.notifyUser(it) },
@@ -1094,7 +1284,31 @@ fun VizyonMainShell(
                     avatarUrl = story.userAvatarUrl
                   )
               }
-            } else null
+            } else null,
+          storyGroups = storyGroups,
+          currentUserId = currentUserId,
+          onOpenAuthorProfileForStory = { item ->
+            activeStoryForViewer = null
+            viewModel.openListenerProfileById(item.userId)
+          },
+          onMessageAuthorForStory = { item ->
+            activeStoryForViewer = null
+            viewModel.openDirectChat(resolveAuthorProfile(item))
+          },
+          onBlockAuthorForStory = { item ->
+            pendingBlockTarget = BlockTargetUser(item.userId, item.userName, item.userHandle, item.userAvatarUrl)
+          },
+          onReportAuthorForStory = { item ->
+            pendingReportTarget =
+              ReportTargetUser(
+                targetUserId = item.userId,
+                targetType = "STORY",
+                targetId = item.id,
+                displayName = item.userName,
+                handle = item.userHandle,
+                avatarUrl = item.userAvatarUrl
+              )
+          }
         )
       }
     }
@@ -1114,6 +1328,10 @@ fun VizyonMainShell(
         viewModel.handleNotificationTap(notif)
       },
       onDismiss = { viewModel.dismissInAppBubble() },
+      onMarkRead = { notif -> viewModel.markNotificationRead(notif.id) },
+      onSendInlineReply = { notif, replyText ->
+        viewModel.sendQuickReplyFromPanel(notif, replyText)
+      },
       modifier = Modifier.align(Alignment.TopCenter)
     )
   }

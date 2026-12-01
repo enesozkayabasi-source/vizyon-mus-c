@@ -47,8 +47,9 @@ This guide maps **Vizyon Music**'s exact runtime behavior, permissions, and Fire
 - **Blocked users list & User safety reports** — Used strictly for safety, abuse prevention, and user-controlled moderation.
 
 ### F. Device or Other IDs (Optional Push Delivery)
-- **Firebase Cloud Messaging (FCM) Registration Token** (`fcmToken`) — **Optional** (only stored when signed in and **Anlık Push Bildirimleri (FCM)** + `POST_NOTIFICATIONS` are enabled).
-  - *Purpose:* App functionality (delivering background/closed-app direct message, follow, like, comment, story, and request alerts via FCM `NotificationCompat.MessagingStyle`).
+- **Firebase Cloud Messaging (FCM) Registration Token** (`fcmToken`) — **Optional** (only stored when signed in and **Anlık Bildirimler** + `POST_NOTIFICATIONS` are enabled).
+  - *Purpose:* App functionality (delivering background and closed-app direct message, follow, like, comment, story, and request alerts via high-priority Data-Only FCM rendered locally with `NotificationCompat.MessagingStyle`, including notification shade inline **Yanıtla** and **✓✓ Okundu İşaretle** actions).
+  - *Wake Signal (`/wake`):* When `FCM_WORKER_WAKE_URL` is configured, writing a notification triggers a throttled non-PII HTTP `GET /wake` ping containing zero user identifiers or message content.
   - *Lifecycle:* Automatically cleared on sign-out, push toggle disable, or **Hesabı Kalıcı Sil**.
 
 ---
@@ -61,8 +62,8 @@ This guide maps **Vizyon Music**'s exact runtime behavior, permissions, and Fire
 | `POST_NOTIFICATIONS` | Runtime (API 33+) | On user toggle or notification setup | Delivers follow, like, comment, story, DM, and request alerts |
 | `RECORD_AUDIO` | Runtime | Only when tapping mic in DM thread | Records <=30s AAC voice messages with preview before send |
 
-**Foreground Services & Architecture:**
-- **Zero persistent foreground services:** Vizyon Music does **not** use `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `RECEIVE_BOOT_COMPLETED`, or `WAKE_LOCK`. Live notifications run via Firestore snapshot listeners while the app is active and via event-driven Firebase Cloud Messaging (`VizyonFirebaseMessagingService`) when backgrounded or closed.
+**Foreground Services & Architecture (v2.7.0 / `versionCode` 3):**
+- **Zero persistent foreground services:** Vizyon Music does **not** use `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `RECEIVE_BOOT_COMPLETED`, or `WAKE_LOCK`. Live notifications run via Firestore snapshot listeners while the app is active and via event-driven high-priority Data-Only Firebase Cloud Messaging (`VizyonFirebaseMessagingService`) + explicit shade action receiver (`VizyonNotificationActionReceiver`) when backgrounded or closed.
 
 **Removed / Never Requested Permissions:**
 - `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `RECEIVE_BOOT_COMPLETED`, `WAKE_LOCK`, `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO`, `ACCESS_FINE_LOCATION`, `CAMERA`, `com.google.android.gms.permission.AD_ID`.
