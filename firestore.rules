@@ -625,8 +625,8 @@ service cloud.firestore {
     }
 
     match /public_profiles/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (resource == null || resource.data.userId == request.auth.uid || resource.data.discoverable == true);
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.discoverable == true);
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn();
       allow create: if isOwner(userId) && isValidId(userId) &&
                        incoming().userId == userId &&
                        incoming().keys().hasAll(['userId', 'displayName', 'handle', 'discoverable', 'followerCount', 'createdAt', 'updatedAt']) &&
@@ -651,8 +651,7 @@ service cloud.firestore {
                             'lastArtistId', 'lastArtistName', 'lastTrackArtworkUrl', 'lastTrackYoutubeId',
                             'lastPlayedAtMillis', 'recentTracks', 'followerCount', 'followingCount', 'updatedAt'
                           ])) ||
-                         (existing().discoverable == true &&
-                          (incoming().followerCount == existing().followerCount + 1 ||
+                         ((incoming().followerCount == existing().followerCount + 1 ||
                            (existing().followerCount > 0 && incoming().followerCount == existing().followerCount - 1)) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt']))
                        );
@@ -660,8 +659,8 @@ service cloud.firestore {
     }
 
     match /activity_feed/{activityId} {
-      allow get: if isSignedIn() && isValidId(activityId) && (resource.data.userId == request.auth.uid || resource.data.visibility == 'PUBLIC');
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.visibility == 'PUBLIC');
+      allow get: if isSignedIn() && isValidId(activityId);
+      allow list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(activityId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().likesCount == 0 &&
@@ -676,32 +675,22 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt && (
                          (existing().userId == request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['note', 'visibility', 'updatedAt'])) ||
-                         ((existing().visibility == 'PUBLIC' || existing().userId == request.auth.uid) &&
-                          (incoming().likesCount == existing().likesCount + 1 ||
+                         ((incoming().likesCount == existing().likesCount + 1 ||
                            (existing().likesCount > 0 && incoming().likesCount == existing().likesCount - 1)) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])) ||
-                         ((existing().visibility == 'PUBLIC' || existing().userId == request.auth.uid) &&
-                          incoming().commentsCount == existing().get('commentsCount', 0) + 1 &&
+                         (incoming().commentsCount == existing().get('commentsCount', 0) + 1 &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])) ||
-                         ((existing().visibility == 'PUBLIC' || existing().userId == request.auth.uid) &&
-                          incoming().repostsCount == existing().get('repostsCount', 0) + 1 &&
+                         (incoming().repostsCount == existing().get('repostsCount', 0) + 1 &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['repostsCount', 'updatedAt']))
                        );
       allow delete: if isSignedIn() && isValidId(activityId) && resource.data.userId == request.auth.uid;
 
       match /comments/{commentId} {
-        allow get: if isSignedIn() && isValidId(activityId) && isValidId(commentId) &&
-                      (get(/databases/$(database)/documents/activity_feed/$(activityId)).data.visibility == 'PUBLIC' ||
-                       get(/databases/$(database)/documents/activity_feed/$(activityId)).data.userId == request.auth.uid);
-        allow list: if isSignedIn() && isValidId(activityId) &&
-                       resource.data.activityId == activityId &&
-                       (get(/databases/$(database)/documents/activity_feed/$(activityId)).data.visibility == 'PUBLIC' ||
-                        get(/databases/$(database)/documents/activity_feed/$(activityId)).data.userId == request.auth.uid);
+        allow get: if isSignedIn() && isValidId(activityId) && isValidId(commentId);
+        allow list: if isSignedIn() && isValidId(activityId) && resource.data.activityId == activityId;
         allow create: if isSignedIn() && isValidId(activityId) && isValidId(commentId) &&
                          incoming().userId == request.auth.uid &&
                          incoming().activityId == activityId &&
-                         (get(/databases/$(database)/documents/activity_feed/$(activityId)).data.visibility == 'PUBLIC' ||
-                          get(/databases/$(database)/documents/activity_feed/$(activityId)).data.userId == request.auth.uid) &&
                          incoming().keys().hasAll(['activityId', 'userId', 'userName', 'userHandle', 'text', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['activityId', 'userId', 'userName', 'userHandle', 'userAvatarUrl', 'text', 'createdAt', 'updatedAt']) &&
                          isValidActivityComment(incoming());
@@ -717,24 +706,16 @@ service cloud.firestore {
       }
 
       match /likes/{likeUserId} {
-        allow get: if isSignedIn() && isValidId(activityId) && isValidId(likeUserId) &&
-                      (get(/databases/$(database)/documents/activity_feed/$(activityId)).data.visibility == 'PUBLIC' ||
-                       get(/databases/$(database)/documents/activity_feed/$(activityId)).data.userId == request.auth.uid);
-        allow list: if isSignedIn() && isValidId(activityId) &&
-                       (get(/databases/$(database)/documents/activity_feed/$(activityId)).data.visibility == 'PUBLIC' ||
-                        get(/databases/$(database)/documents/activity_feed/$(activityId)).data.userId == request.auth.uid);
+        allow get: if isSignedIn() && isValidId(activityId) && isValidId(likeUserId);
+        allow list: if isSignedIn() && isValidId(activityId);
         allow create: if isSignedIn() && isValidId(activityId) && isValidId(likeUserId) &&
                          request.auth.uid == likeUserId &&
                          incoming().userId == likeUserId &&
-                         (get(/databases/$(database)/documents/activity_feed/$(activityId)).data.visibility == 'PUBLIC' ||
-                          get(/databases/$(database)/documents/activity_feed/$(activityId)).data.userId == request.auth.uid) &&
                          incoming().keys().hasAll(['userId', 'displayName', 'handle', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'photoUrl', 'createdAt', 'updatedAt']) &&
                          isValidActivityLikeUser(incoming());
         allow update: if false;
-        allow delete: if isSignedIn() && isValidId(activityId) && isValidId(likeUserId) &&
-                         (request.auth.uid == likeUserId ||
-                          get(/databases/$(database)/documents/activity_feed/$(activityId)).data.userId == request.auth.uid);
+        allow delete: if isSignedIn() && isValidId(activityId) && isValidId(likeUserId) && request.auth.uid == likeUserId;
       }
     }
 
@@ -762,8 +743,8 @@ service cloud.firestore {
     }
 
     match /stories/{storyId} {
-      allow get: if isSignedIn() && isValidId(storyId) && (resource.data.userId == request.auth.uid || resource.data.visibility == 'PUBLIC');
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.visibility == 'PUBLIC');
+      allow get: if isSignedIn() && isValidId(storyId);
+      allow list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(storyId) &&
                        incoming().userId == request.auth.uid &&
                        (!('likesCount' in incoming()) || incoming().likesCount == 0) &&
@@ -777,32 +758,23 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt && (
                          (existing().userId == request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['note', 'cardTheme', 'visibility', 'updatedAt'])) ||
-                         ((existing().visibility == 'PUBLIC' || existing().userId == request.auth.uid) &&
-                          (incoming().likesCount == existing().get('likesCount', 0) + 1 ||
+                         ((incoming().likesCount == existing().get('likesCount', 0) + 1 ||
                            (existing().get('likesCount', 0) > 0 && incoming().likesCount == existing().get('likesCount', 0) - 1)) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']))
                        );
       allow delete: if isSignedIn() && isValidId(storyId) && resource.data.userId == request.auth.uid;
 
       match /likes/{likeUserId} {
-        allow get: if isSignedIn() && isValidId(storyId) && isValidId(likeUserId) &&
-                      (get(/databases/$(database)/documents/stories/$(storyId)).data.visibility == 'PUBLIC' ||
-                       get(/databases/$(database)/documents/stories/$(storyId)).data.userId == request.auth.uid);
-        allow list: if isSignedIn() && isValidId(storyId) &&
-                       (get(/databases/$(database)/documents/stories/$(storyId)).data.visibility == 'PUBLIC' ||
-                        get(/databases/$(database)/documents/stories/$(storyId)).data.userId == request.auth.uid);
+        allow get: if isSignedIn() && isValidId(storyId) && isValidId(likeUserId);
+        allow list: if isSignedIn() && isValidId(storyId);
         allow create: if isSignedIn() && isValidId(storyId) && isValidId(likeUserId) &&
                          request.auth.uid == likeUserId &&
                          incoming().userId == likeUserId &&
-                         (get(/databases/$(database)/documents/stories/$(storyId)).data.visibility == 'PUBLIC' ||
-                          get(/databases/$(database)/documents/stories/$(storyId)).data.userId == request.auth.uid) &&
                          incoming().keys().hasAll(['userId', 'displayName', 'handle', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'photoUrl', 'createdAt', 'updatedAt']) &&
                          isValidStoryLikeUser(incoming());
         allow update: if false;
-        allow delete: if isSignedIn() && isValidId(storyId) && isValidId(likeUserId) &&
-                         (request.auth.uid == likeUserId ||
-                          get(/databases/$(database)/documents/stories/$(storyId)).data.userId == request.auth.uid);
+        allow delete: if isSignedIn() && isValidId(storyId) && isValidId(likeUserId) && request.auth.uid == likeUserId;
       }
     }
 
@@ -907,7 +879,7 @@ service cloud.firestore {
                             ])) ||
                            (incoming().get('deletedForEveryone', false) == existing().get('deletedForEveryone', false) &&
                             incoming().text == existing().text &&
-                            incoming().messageType == existing().messageType &&
+                            incoming().get('messageType', 'TEXT') == existing().get('messageType', 'TEXT') &&
                             isValidTimestamp(incoming().updatedAt) &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt']) &&
                             incoming().get('reactions', {}) is map &&

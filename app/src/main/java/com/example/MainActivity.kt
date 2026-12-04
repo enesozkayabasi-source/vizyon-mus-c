@@ -287,6 +287,7 @@ fun VizyonMusicAppRoot(
               initialChatPrivacy = activeAppearance.chatPrivacy,
               initialRequireFollowApproval = activeAppearance.requireFollowApproval,
               initialBackgroundNotifServiceEnabled = activeAppearance.backgroundNotifServiceEnabled,
+              onSkipOnboarding = { mainViewModel.skipOnboardingToMain() },
               onPickPhoto = { uri -> mainViewModel.updateProfilePhotoFromUri(context, uri) },
               onThemePreviewChange = { mainViewModel.updateThemeMode(it) },
               onAccentPreviewChange = { mainViewModel.updateAccentPalette(it) },

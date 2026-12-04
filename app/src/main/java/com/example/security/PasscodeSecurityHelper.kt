@@ -15,10 +15,26 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 object PasscodeSecurityHelper {
-  private val bitmapCache = object : LruCache<String, ImageBitmap>(12) {}
+  private val bitmapCache = object : LruCache<String, ImageBitmap>(24) {}
 
   fun clearBitmapCache() {
     runCatching { bitmapCache.evictAll() }
+  }
+
+  private fun cacheKeyForDataUrl(dataUrl: String): String =
+    dataUrl.take(48) + "_" + dataUrl.length
+
+  fun getCachedDataUrlBitmap(dataUrl: String): ImageBitmap? {
+    if (!dataUrl.startsWith("data:image/")) return null
+    return bitmapCache.get(cacheKeyForDataUrl(dataUrl))
+  }
+
+  suspend fun decodeDataUrlBitmapAsync(dataUrl: String): ImageBitmap? {
+    if (!dataUrl.startsWith("data:image/")) return null
+    getCachedDataUrlBitmap(dataUrl)?.let { return it }
+    return withContext(Dispatchers.Default) {
+      decodeDataUrlBitmap(dataUrl)
+    }
   }
 
   data class PasscodeDigest(

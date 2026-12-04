@@ -74,11 +74,14 @@ import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
 import com.example.model.BlockedUser
 import com.example.notifications.NotificationDispatchGuard
+import com.example.model.ChatBackgroundTheme
+import com.example.model.ChatBubbleStyle
 import com.example.model.ChatPrivacy
 import com.example.model.CornerDensity
 import com.example.model.StoryCardTheme
 import com.example.notifications.VizyonNotificationHelper
 import com.example.ui.components.AccountDeletionSecurityCard
+import com.example.ui.components.ChatThemeCustomizationSection
 import com.example.ui.components.GlassStudioCard
 import com.example.ui.components.StudioAvatar
 import com.example.ui.components.StudioCircleIconButton
@@ -600,6 +603,10 @@ internal fun ProfileSettingsSubScreen(
   onCornerDensityChange: (CornerDensity) -> Unit,
   onLanguageChange: (AppLanguage) -> Unit,
   onDefaultStoryThemeChange: (StoryCardTheme) -> Unit,
+  onChatBackgroundThemeChange: (ChatBackgroundTheme) -> Unit = {},
+  onChatBubbleStyleChange: (ChatBubbleStyle) -> Unit = {},
+  onPickChatWallpaper: (Uri) -> Unit = {},
+  onResetChatWallpaper: () -> Unit = {},
   onUpdateFavoriteGenres: (List<String>) -> Unit,
   onSaveVaultPasscode: (String, Boolean, Boolean) -> Unit,
   onUpdateVaultSettings: (Boolean, Boolean) -> Unit,
@@ -658,6 +665,31 @@ internal fun ProfileSettingsSubScreen(
               )
             }
           }
+        }
+      }
+    }
+
+    // 2.2 WhatsApp-style Chat Wallpaper & Adaptive Bubbles Studio
+    item {
+      GlassStudioCard(
+        highlighted = true,
+        cornerRadius = 22.dp,
+        modifier = Modifier.fillMaxWidth().testTag("profile_chat_theme_card")
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Text("Sohbet Teması & Duvar Kağıdı", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+          }
+          ChatThemeCustomizationSection(
+            peerName = displayName,
+            appearance = appearance,
+            onSelectChatBackground = onChatBackgroundThemeChange,
+            onSelectChatBubbleStyle = onChatBubbleStyleChange,
+            onPickChatWallpaper = onPickChatWallpaper,
+            onResetChatWallpaper = onResetChatWallpaper,
+            tagPrefix = "profile_"
+          )
         }
       }
     }

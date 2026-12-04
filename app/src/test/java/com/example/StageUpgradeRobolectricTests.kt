@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.core.app.ApplicationProvider
 import com.example.model.AppAppearanceConfig
 import com.example.model.DirectChatMessage
@@ -285,6 +286,9 @@ class StageUpgradeRobolectricTests {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("chat_msg_tombstone_msg_gone", useUnmergedTree = true).assertIsDisplayed()
     composeTestRule.onNodeWithText("Bu mesaj herkes için silindi", useUnmergedTree = true).assertIsDisplayed()
+    composeTestRule.onNodeWithTag("chat_msg_bubble_msg_mine").performTouchInput { swipeLeft() }
+    composeTestRule.mainClock.advanceTimeBy(350L)
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("delete_chat_msg_btn_msg_mine").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("confirm_delete_message_dialog").assertIsDisplayed()

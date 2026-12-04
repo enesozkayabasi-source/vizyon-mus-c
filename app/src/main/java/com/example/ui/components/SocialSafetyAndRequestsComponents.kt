@@ -85,7 +85,8 @@ fun RequestsModalSheet(
   onDismiss: () -> Unit,
   onRespondFollowRequest: (FollowRequest, Boolean) -> Unit,
   onRespondMessageRequest: (MessageRequest, Boolean) -> Unit,
-  onNotifyMessage: (String) -> Unit = {}
+  onNotifyMessage: (String) -> Unit = {},
+  onRetry: () -> Unit = {}
 ) {
   val context = LocalContext.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -167,10 +168,10 @@ fun RequestsModalSheet(
             }
           }
           is UiState.Error -> {
-            Text(
-              text = followRequestsState.message,
-              color = MaterialTheme.colorScheme.error,
-              style = MaterialTheme.typography.bodySmall
+            StudioRetryStatusCard(
+              message = followRequestsState.message,
+              onRetry = onRetry,
+              testTagPrefix = "follow_requests_retry"
             )
           }
           is UiState.Success -> {
@@ -181,12 +182,14 @@ fun RequestsModalSheet(
                 subtitle = "Onaylı takip modu açıkken gelen yeni takip istekleri burada görünür."
               )
             } else {
+              val uniqueFollowList =
+                followList.distinctBy { "freq_${it.id}_${it.requesterId}" }
               LazyColumn(
                 contentPadding = PaddingValues(bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth().weight(1f)
               ) {
-                items(followList, key = { "freq_${it.id}_${it.requesterId}" }) { req ->
+                items(uniqueFollowList, key = { "freq_${it.id}_${it.requesterId}" }) { req ->
                   GlassStudioCard(
                     highlighted = true,
                     cornerRadius = 18.dp,
@@ -256,10 +259,10 @@ fun RequestsModalSheet(
             }
           }
           is UiState.Error -> {
-            Text(
-              text = messageRequestsState.message,
-              color = MaterialTheme.colorScheme.error,
-              style = MaterialTheme.typography.bodySmall
+            StudioRetryStatusCard(
+              message = messageRequestsState.message,
+              onRetry = onRetry,
+              testTagPrefix = "message_requests_retry"
             )
           }
           is UiState.Success -> {
@@ -270,12 +273,14 @@ fun RequestsModalSheet(
                 subtitle = "Seni takip etmeyen dinleyicilerden gelen mesaj ve sesli mesaj istekleri burada görünür."
               )
             } else {
+              val uniqueMessageList =
+                messageList.distinctBy { "mreq_${it.id}_${it.requesterId}" }
               LazyColumn(
                 contentPadding = PaddingValues(bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth().weight(1f)
               ) {
-                items(messageList, key = { "mreq_${it.id}_${it.requesterId}" }) { req ->
+                items(uniqueMessageList, key = { "mreq_${it.id}_${it.requesterId}" }) { req ->
                   val isVoice =
                     DirectMessageType.fromRaw(req.messageType) == DirectMessageType.VOICE &&
                       req.audioBase64.isNotBlank()
@@ -667,7 +672,7 @@ fun DataSafetyModalSheet(onDismiss: () -> Unit) {
             }
             Column {
               Text(
-                text = "GOOGLE PLAY DATA SAFETY • v2.7.0",
+                text = "GOOGLE PLAY DATA SAFETY • v2.9.1",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold

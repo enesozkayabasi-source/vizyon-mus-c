@@ -32,7 +32,7 @@ data class WakeProbeResult(
  */
 object FcmWorkerWakeHelper {
   private const val TAG = "FcmWorkerWakeHelper"
-  private const val MIN_PING_INTERVAL_MS = 6_000L
+  private const val MIN_PING_INTERVAL_MS = 60_000L
   private val lastPingWallMs = AtomicLong(0L)
   private val wakeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   @Volatile private var appContextRef: Context? = null

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -604,7 +605,7 @@ fun NowPlayingModal(
         Text("Çalma Sırası (${playbackState.queue.size})", style = MaterialTheme.typography.titleLarge)
         Spacer(modifier = Modifier.height(12.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(playbackState.queue, key = { it.trackId }) { item ->
+          itemsIndexed(playbackState.queue, key = { idx, item -> "q_${idx}_${item.trackId}" }) { _, item ->
             GlassStudioCard(
               highlighted = item.trackId == track.trackId,
               cornerRadius = 16.dp,

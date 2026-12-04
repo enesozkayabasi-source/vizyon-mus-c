@@ -337,24 +337,25 @@ fun YouTubeIframePlayerBox(
     modifier = boxModifier
   ) {
     Box(modifier = Modifier.fillMaxSize()) {
-      AndroidView(
-        factory = {
-          runCatching {
-            (sharedWebView.parent as? ViewGroup)?.let { parent ->
-              runCatching { parent.endViewTransition(sharedWebView) }
-              parent.removeView(sharedWebView)
+      if (!YouTubeWebViewRegistry.isDestroyed(sharedWebView)) {
+        AndroidView(
+          factory = {
+            runCatching {
+              (sharedWebView.parent as? ViewGroup)?.let { parent ->
+                runCatching { parent.endViewTransition(sharedWebView) }
+                parent.removeView(sharedWebView)
+              }
             }
-          }
-          sharedWebView.layoutParams =
-            ViewGroup.LayoutParams(
-              ViewGroup.LayoutParams.MATCH_PARENT,
-              ViewGroup.LayoutParams.MATCH_PARENT
-            )
-          if (!YouTubeWebViewRegistry.isDestroyed(sharedWebView)) {
-            sharedWebView.scrollTo(0, 0)
-          }
-          sharedWebView
-        },
+            sharedWebView.layoutParams =
+              ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+              )
+            if (!YouTubeWebViewRegistry.isDestroyed(sharedWebView)) {
+              sharedWebView.scrollTo(0, 0)
+            }
+            sharedWebView
+          },
         update = { wv ->
           if (YouTubeWebViewRegistry.isDestroyed(wv)) return@AndroidView
           val sanitized = sanitizeVideoId(videoId)
@@ -393,6 +394,7 @@ fun YouTubeIframePlayerBox(
         },
         modifier = Modifier.fillMaxSize()
       )
+      }
 
       if (errorMessage != null || (!isResolvingVideo && videoId.isBlank())) {
         Box(

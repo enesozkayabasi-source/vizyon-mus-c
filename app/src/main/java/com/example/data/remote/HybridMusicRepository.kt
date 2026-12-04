@@ -169,15 +169,16 @@ class HybridMusicRepository(
     preferredLanguage: AppLanguage = AppLanguage.TURKISH,
     showcaseSeed: Long = System.currentTimeMillis()
   ): Triple<List<MusicTrack>, List<ArtistSummary>, ApiBridgeStatus> = coroutineScope {
-    val categoryTerms = buildCatalogQueries(preferredGenres, preferredLanguage, showcaseSeed)
-    val countryCode = preferredLanguage.itunesCountry
+    val allowGlobal = allowsGlobalCatalog(preferredGenres, preferredLanguage)
+    val categoryTerms = buildCatalogQueries(preferredGenres, preferredLanguage, showcaseSeed, allowGlobal)
+    val countryCode = if (allowGlobal) preferredLanguage.itunesCountry else "TR"
 
     val deferredBatches =
       categoryTerms.map { (categoryLabel, query) ->
         async {
           runCatching {
             itunesApi.searchSongs(term = query, country = countryCode, limit = 10).results.mapNotNull {
-              it.toMusicTrack(categoryLabel)
+              it.toMusicTrack(categoryLabel, allowGlobal = allowGlobal)
             }
           }.getOrElse {
             Log.w(TAG, "iTunes catalog query failed for '$query': ${it.message}")
@@ -187,10 +188,19 @@ class HybridMusicRepository(
       }
 
     val seededRandom = kotlin.random.Random(showcaseSeed)
+    val globalLabels =
+      MusicCategory.entries
+        .filter { it.group == MusicCategoryGroup.GLOBAL }
+        .map { it.label }
+        .toSet()
     val rawTracks =
       deferredBatches
         .flatMap { it.await() }
         .distinctBy { it.trackId }
+        .let { list ->
+          if (allowGlobal) list
+          else list.filterNot { it.categoryTag in globalLabels }
+        }
 
     val preferredSet = preferredGenres.toSet()
     val preferredPool =
@@ -694,7 +704,10 @@ class HybridMusicRepository(
     return null
   }
 
-  private fun ItunesItemDto.toMusicTrack(defaultCategory: String): MusicTrack? {
+  private fun ItunesItemDto.toMusicTrack(
+    defaultCategory: String,
+    allowGlobal: Boolean = true
+  ): MusicTrack? {
     val cleanTitle = trackName.trim()
     val cleanArtist = artistName.trim()
     if (trackId <= 0L || cleanTitle.isBlank() || cleanArtist.isBlank()) return null
@@ -719,7 +732,8 @@ class HybridMusicRepository(
         rawGenre = primaryGenreName,
         title = cleanTitle,
         artistName = cleanArtist,
-        fallback = defaultCategory
+        fallback = defaultCategory,
+        allowGlobal = allowGlobal
       )
     return MusicTrack(
       trackId = sanitizeFirestoreId("it_$trackId"),
@@ -739,19 +753,22 @@ class HybridMusicRepository(
   private fun buildCatalogQueries(
     preferredGenres: List<String>,
     preferredLanguage: AppLanguage,
-    showcaseSeed: Long = 0L
+    showcaseSeed: Long = 0L,
+    allowGlobal: Boolean = allowsGlobalCatalog(preferredGenres, preferredLanguage)
   ): List<Pair<String, String>> {
     val useGlobalQuery = preferredLanguage == AppLanguage.ENGLISH
-    val allCategories = MusicCategory.entries
+    val eligibleCategories =
+      if (allowGlobal) MusicCategory.entries
+      else MusicCategory.entries.filter { it.group != MusicCategoryGroup.GLOBAL }
     val allPairs =
-      allCategories.map { cat ->
+      eligibleCategories.map { cat ->
         cat.label to (if (useGlobalQuery) cat.catalogQueryGlobal else cat.catalogQueryTr)
       }
     val ordered =
       if (preferredGenres.isEmpty()) {
         when (preferredLanguage) {
           AppLanguage.ENGLISH ->
-            allCategories
+            eligibleCategories
               .filter { it.group != MusicCategoryGroup.TURKISH || it == MusicCategory.TURKISH_POP || it == MusicCategory.ANATOLIAN_ROCK }
               .map { it.label to it.catalogQueryGlobal }
           else -> allPairs
@@ -771,11 +788,52 @@ class HybridMusicRepository(
     }
   }
 
+  private fun hasTurkishTextMarkers(vararg fields: String): Boolean {
+    val combined = fields.joinToString(" ")
+    if (combined.any { it in "çğıİöşüÇĞÖŞÜ" }) return true
+    val norm = KidsContentFilter.normalize(combined)
+    return norm.containsAny(
+      "turk",
+      "ask",
+      "sevda",
+      "yalniz",
+      "hayat",
+      "gece",
+      "kalp",
+      "gul",
+      "senin",
+      "benim",
+      "kusura",
+      "yalan",
+      "tarkan",
+      "sezen",
+      "mabel",
+      "semicenk",
+      "ezhel",
+      "ceza",
+      "sagopa",
+      "duman",
+      "teoman",
+      "madrigal",
+      "athena",
+      "hadise",
+      "reynmen",
+      "blok3",
+      "cakal",
+      "uzi",
+      "motive",
+      "dedubluman",
+      "pinhani",
+      "sertab"
+    )
+  }
+
   internal fun classifyTrackCategory(
     rawGenre: String,
     title: String = "",
     artistName: String = "",
-    fallback: String = MusicCategory.TRENDING.label
+    fallback: String = MusicCategory.TRENDING.label,
+    allowGlobal: Boolean = true
   ): String {
     val g = KidsContentFilter.normalize(rawGenre)
     val meta = KidsContentFilter.normalize("$title $artistName $rawGenre")
@@ -799,21 +857,37 @@ class HybridMusicRepository(
       }
     }
 
+    val turkishMatch =
+      when {
+        meta.containsAny("arabesk", "fantezi", "muslum gurses", "ibrahim tatlises", "orhan gencebay", "ferdi tayfur") ->
+          MusicCategory.ARABESK_FANTASY.label
+        meta.containsAny("turk halk", "turku", "baglama", "neset ertas", "selda bagcan", "musa eroglu") ->
+          MusicCategory.TURKISH_FOLK.label
+        meta.containsAny("turk sanat", "zeki muren", "muzeyyen senar", "bulent ersoy", "fasil") ->
+          MusicCategory.TURKISH_CLASSICAL.label
+        meta.containsAny("anadolu rock", "baris manco", "cem karaca", "mor ve otesi", "duman") ->
+          MusicCategory.ANATOLIAN_ROCK.label
+        meta.containsAny("ezhel", "ceza", "sagopa", "turkce rap", "semicenk", "motive", "lvbel") ->
+          MusicCategory.TURKISH_RAP.label
+        meta.containsAny("madrigal", "yuzyuzeyken", "dolu kadehi", "adamlar", "kalben", "turkce alternatif") ->
+          MusicCategory.TURKISH_ALTERNATIVE.label
+        g.contains("turk") || meta.containsAny("tarkan", "sezen aksu", "mabel matiz", "gulsen", "kenan dogulu", "yalIn") ->
+          MusicCategory.TURKISH_POP.label
+        else -> null
+      }
+    if (turkishMatch != null) return turkishMatch
+
+    if (!allowGlobal) {
+      return if (hasTurkishTextMarkers(title, artistName, rawGenre)) {
+        if (g.contains("hip-hop") || g.contains("rap")) MusicCategory.TURKISH_RAP.label
+        else fallback
+      } else {
+        // Classified as POP/GLOBAL so loadHomeCatalog filters out foreign entries when global genres are unselected
+        MusicCategory.POP.label
+      }
+    }
+
     return when {
-      meta.containsAny("arabesk", "fantezi", "muslum gurses", "ibrahim tatlises", "orhan gencebay", "ferdi tayfur") ->
-        MusicCategory.ARABESK_FANTASY.label
-      meta.containsAny("turk halk", "turku", "baglama", "neset ertas", "selda bagcan", "musa eroglu") ->
-        MusicCategory.TURKISH_FOLK.label
-      meta.containsAny("turk sanat", "zeki muren", "muzeyyen senar", "bulent ersoy", "fasil") ->
-        MusicCategory.TURKISH_CLASSICAL.label
-      meta.containsAny("anadolu rock", "baris manco", "cem karaca", "mor ve otesi", "duman") ->
-        MusicCategory.ANATOLIAN_ROCK.label
-      meta.containsAny("ezhel", "ceza", "sagopa", "turkce rap", "semicenk", "motive", "lvbel") ->
-        MusicCategory.TURKISH_RAP.label
-      meta.containsAny("madrigal", "yuzyuzeyken", "dolu kadehi", "adamlar", "kalben", "turkce alternatif") ->
-        MusicCategory.TURKISH_ALTERNATIVE.label
-      g.contains("turk") || meta.containsAny("tarkan", "sezen aksu", "mabel matiz", "gulsen", "kenan dogulu", "yalIn") ->
-        MusicCategory.TURKISH_POP.label
       g.contains("electronic") || g.contains("dance") || g.contains("house") || g.contains("techno") ->
         MusicCategory.ELECTRONIC.label
       g.contains("jazz") || g.contains("lofi") || g.contains("lo-fi") ->
@@ -1093,11 +1167,25 @@ class HybridMusicRepository(
     return score
   }
 
-  private companion object {
-    const val TAG = "HybridMusicRepo"
-    const val VIDEO_CACHE_TTL_MS = 2 * 60 * 60 * 1000L
-    const val HIGH_CONFIDENCE_MATCH_SCORE = 95
-    const val MINIMUM_CONFIDENCE_MATCH_SCORE = 25
+  companion object {
+    fun allowsGlobalCatalog(
+      preferredGenres: List<String>,
+      preferredLanguage: AppLanguage
+    ): Boolean {
+      if (preferredLanguage == AppLanguage.ENGLISH) return true
+      val globalLabels =
+        MusicCategory.entries
+          .asSequence()
+          .filter { it.group == MusicCategoryGroup.GLOBAL }
+          .map { it.label }
+          .toSet()
+      return preferredGenres.any { it in globalLabels }
+    }
+
+    private const val TAG = "HybridMusicRepo"
+    private const val VIDEO_CACHE_TTL_MS = 2 * 60 * 60 * 1000L
+    private const val HIGH_CONFIDENCE_MATCH_SCORE = 95
+    private const val MINIMUM_CONFIDENCE_MATCH_SCORE = 25
 
     val MATCH_STOPWORDS =
       setOf(

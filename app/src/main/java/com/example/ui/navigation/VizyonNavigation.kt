@@ -2,6 +2,8 @@ package com.example.ui.navigation
 
 import android.webkit.WebView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -90,7 +92,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.compose.animation.ExitTransition
 import com.example.model.DirectMessageType
 import com.example.model.MusicStoryItem
 import com.example.model.MusicTrack
@@ -210,6 +211,7 @@ fun VizyonMainShell(
   val isAutoRefreshingCatalog by viewModel.isAutoRefreshingCatalog.collectAsStateWithLifecycle()
   val pendingDeepLink by viewModel.pendingDeepLink.collectAsStateWithLifecycle()
   val likedActivityIds by viewModel.likedActivityIdsInSession.collectAsStateWithLifecycle()
+  val likedStoryIds by viewModel.likedStoryIdsInSession.collectAsStateWithLifecycle()
   val artistFanPostsState by viewModel.artistFanPostsState.collectAsStateWithLifecycle()
   val notificationsState by viewModel.notificationsState.collectAsStateWithLifecycle()
   val unreadNotificationCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
@@ -226,6 +228,10 @@ fun VizyonMainShell(
   val incomingMessageRequestsState by viewModel.incomingMessageRequestsState.collectAsStateWithLifecycle()
   val outgoingRequestKeys by viewModel.outgoingRequestKeysState.collectAsStateWithLifecycle()
   val pendingRequestsCount by viewModel.pendingRequestsCount.collectAsStateWithLifecycle()
+  val unreadDirectChatsCount by viewModel.unreadDirectChatsCount.collectAsStateWithLifecycle()
+  val pendingSendingMessageIds by viewModel.pendingSendingMessageIds.collectAsStateWithLifecycle()
+  val failedMessageErrors by viewModel.failedMessageErrors.collectAsStateWithLifecycle()
+  val chatErrorBanner by viewModel.chatErrorBanner.collectAsStateWithLifecycle()
   val isBlockedByActivePeer by viewModel.isBlockedByActivePeerState.collectAsStateWithLifecycle()
 
   var showNowPlaying by remember { mutableStateOf(false) }
@@ -401,7 +407,7 @@ fun VizyonMainShell(
               ) {
                 navItems.forEach { item ->
                   val selected = currentDest?.hasRoute(item.route::class) == true
-                  val socialAlertsCount = unreadNotificationCount + pendingRequestsCount
+                  val socialAlertsCount = unreadNotificationCount + pendingRequestsCount + unreadDirectChatsCount
                   val showSocialBadge = item.route == SocialFeedRoute && socialAlertsCount > 0
                   NavigationBarItem(
                     selected = selected,
@@ -463,6 +469,8 @@ fun VizyonMainShell(
           ) {
             navItems.forEach { item ->
               val selected = currentDest?.hasRoute(item.route::class) == true
+              val socialAlertsCount = unreadNotificationCount + pendingRequestsCount + unreadDirectChatsCount
+              val showSocialBadge = item.route == SocialFeedRoute && socialAlertsCount > 0
               NavigationRailItem(
                 selected = selected,
                 onClick = {
@@ -480,10 +488,19 @@ fun VizyonMainShell(
                   unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                 ),
                 icon = {
-                  Icon(
-                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                    contentDescription = item.label
-                  )
+                  if (showSocialBadge) {
+                    BadgedBox(badge = { Badge { Text(socialAlertsCount.coerceAtMost(9).toString()) } }) {
+                      Icon(
+                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                        contentDescription = item.label
+                      )
+                    }
+                  } else {
+                    Icon(
+                      imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                      contentDescription = item.label
+                    )
+                  }
                 },
                 label = {
                   Text(
@@ -530,6 +547,7 @@ fun VizyonMainShell(
                 userPhotoUrl = effectiveUserPhoto,
                 unreadNotificationCount = unreadNotificationCount,
                 preferredGenres = appearance.favoriteGenres,
+                preferredLanguage = appearance.preferredLanguage,
                 currentTrackId = playbackState.currentTrack?.trackId,
                 isPlaying = playbackState.isPlaying,
                 favoriteIds = favoriteIds,
@@ -600,6 +618,7 @@ fun VizyonMainShell(
                 directChatsState = directChatsState,
                 likedActivityIds = likedActivityIds,
                 unreadNotificationCount = unreadNotificationCount,
+                unreadDirectChatsCount = unreadDirectChatsCount,
                 pendingDeepLink = if (isVaultLocked) null else pendingDeepLink,
                 onConsumeDeepLink = { viewModel.consumePendingDeepLink() },
                 onOpenNotifications = { showNotificationInbox = true },
@@ -651,7 +670,8 @@ fun VizyonMainShell(
                         avatarUrl = listener?.photoUrl.orEmpty()
                       )
                   }
-                }
+                },
+                onRetrySocialSync = { viewModel.retrySocialSync() }
               )
             }
             composable<LibraryRoute> {
@@ -727,6 +747,10 @@ fun VizyonMainShell(
                 onUnblockUser = { viewModel.unblockUser(it) },
                 onOpenDataSafety = { showDataSafetySheet = true },
                 onDefaultStoryThemeChange = { viewModel.updateDefaultStoryTheme(it) },
+                onChatBackgroundThemeChange = { viewModel.updateChatBackgroundTheme(it) },
+                onChatBubbleStyleChange = { viewModel.updateChatBubbleStyle(it) },
+                onPickChatWallpaper = { viewModel.updateChatWallpaperFromUri(context, it) },
+                onResetChatWallpaper = { viewModel.resetChatWallpaper() },
                 onUpdateFavoriteGenres = { viewModel.updateFavoriteGenres(it) },
                 onOpenFollowLists = { viewModel.inspectFollowLists(currentUserId ?: "local") },
                 onSyncCloudBackupNow = { viewModel.syncCloudBackupNow() },
@@ -755,9 +779,15 @@ fun VizyonMainShell(
       enter =
         slideInHorizontally(tween(160, easing = overlayEase)) { it / 16 } +
           fadeIn(tween(160, easing = overlayEase)),
-      exit =
-        fadeOut(tween(110, easing = overlayEase))
+      exit = ExitTransition.None
     ) {
+      val artistWebViewAllowed =
+        this.transition.targetState == EnterExitState.Visible &&
+          sharedWebView != null &&
+          playbackState.currentTrack != null &&
+          !showNowPlaying &&
+          activeChatPeer == null &&
+          !isVaultLocked
       artistDetailState?.let { detailState ->
         val followedArtists = (followedArtistsState as? UiState.Success)?.data.orEmpty()
         val currentArtistId = (detailState as? UiState.Success)?.data?.artist?.artistId.orEmpty()
@@ -780,7 +810,7 @@ fun VizyonMainShell(
           onPostFanMessage = { artId, msg, tag -> viewModel.postFanMessage(artId, msg, tag) },
           onCheerFanPost = { artId, post -> viewModel.cheerFanPost(artId, post) },
           bottomOverlayContent =
-            if (sharedWebView != null && playbackState.currentTrack != null && !showNowPlaying && activeChatPeer == null && !isVaultLocked) {
+            if (artistWebViewAllowed && sharedWebView != null) {
               {
                 MiniPlayerBar(
                   playbackState = playbackState,
@@ -816,8 +846,14 @@ fun VizyonMainShell(
       enter =
         slideInVertically(tween(180, easing = overlayEase)) { it / 16 } +
           fadeIn(tween(170, easing = overlayEase)),
-      exit = fadeOut(tween(120, easing = overlayEase))
+      exit = ExitTransition.None
     ) {
+      val chatWebViewAllowed =
+        this.transition.targetState == EnterExitState.Visible &&
+          !showNowPlaying &&
+          sharedWebView != null &&
+          playbackState.currentTrack != null &&
+          !isVaultLocked
       activeChatPeer?.let { peer ->
         val rawPeerId = peer.userId.ifBlank { peer.id }
         val peerSafeId = if (rawPeerId.isNotBlank()) sanitizeFirestoreId(rawPeerId) else ""
@@ -841,7 +877,7 @@ fun VizyonMainShell(
               .testTag("chat_overlay_container")
         ) {
           if (!showNowPlaying) {
-            if (sharedWebView != null && playbackState.currentTrack != null) {
+            if (chatWebViewAllowed && sharedWebView != null) {
               MiniPlayerBar(
                 playbackState = playbackState,
                 sharedWebView = sharedWebView,
@@ -936,6 +972,11 @@ fun VizyonMainShell(
               isFollowerOrFollowing = peerSafeId.isNotBlank() && (peerSafeId in myFollowingIds || peerSafeId in myFollowerIds),
               isBlockedByPeer = isBlockedByActivePeer,
               messagesState = activeChatMessagesState,
+              pendingSendingMessageIds = pendingSendingMessageIds,
+              failedMessageErrors = failedMessageErrors,
+              chatErrorBanner = chatErrorBanner,
+              onRetryFailedMessage = { msgId -> viewModel.retryFailedMessage(msgId) },
+              onDismissChatErrorBanner = { viewModel.dismissChatErrorBanner() },
               currentTrack = playbackState.currentTrack,
               candidateTracks = dmCandidateTracks,
               onDismiss = { viewModel.closeDirectChat() },
@@ -995,7 +1036,21 @@ fun VizyonMainShell(
               onSelectChatBackground = { viewModel.updateChatBackgroundTheme(it) },
               onSelectChatBubbleStyle = { viewModel.updateChatBubbleStyle(it) },
               onPickChatWallpaper = { viewModel.updateChatWallpaperFromUri(context, it) },
-              onResetChatWallpaper = { viewModel.resetChatWallpaper() }
+              onResetChatWallpaper = { viewModel.resetChatWallpaper() },
+              onSendSticker = { stickerId -> viewModel.sendStickerMessage(stickerId) },
+              onToggleReaction = { msg, emoji -> viewModel.toggleMessageReaction(msg, emoji) },
+              onOpenStory = { storyId ->
+                val matched =
+                  (storiesState as? UiState.Success)?.data
+                    ?.firstOrNull { sanitizeFirestoreId(it.id) == sanitizeFirestoreId(storyId) }
+                if (matched != null) {
+                  viewModel.closeDirectChat()
+                  activeStoryForViewer = matched
+                } else {
+                  viewModel.notifyUser("Bu hikaye süresi dolmuş veya kaldırılmış olabilir.")
+                }
+              },
+              onRetry = { viewModel.retrySocialSync() }
             )
           }
         }
@@ -1061,7 +1116,8 @@ fun VizyonMainShell(
           },
           onDeleteNotification = { notif -> viewModel.deleteNotification(notif.id) },
           onClearAllNotifications = { viewModel.clearAllNotifications() },
-          onPermissionResultMessage = { viewModel.notifyUser(it) }
+          onPermissionResultMessage = { viewModel.notifyUser(it) },
+          onRetry = { viewModel.retrySocialSync() }
         )
       }
 
@@ -1079,7 +1135,8 @@ fun VizyonMainShell(
             if (accept) showRequestsSheet = false
             viewModel.respondToMessageRequest(req, accept, openChatOnAccept = accept)
           },
-          onNotifyMessage = { viewModel.notifyUser(it) }
+          onNotifyMessage = { viewModel.notifyUser(it) },
+          onRetry = { viewModel.retrySocialSync() }
         )
       }
 
@@ -1172,7 +1229,8 @@ fun VizyonMainShell(
           },
           blockedUsers = blockedUsers,
           isOwnCommunity = isOwnCommunity,
-          onUnblockUser = { viewModel.unblockUser(it) }
+          onUnblockUser = { viewModel.unblockUser(it) },
+          onRetry = { viewModel.retrySocialSync() }
         )
       }
 
@@ -1308,7 +1366,10 @@ fun VizyonMainShell(
                 handle = item.userHandle,
                 avatarUrl = item.userAvatarUrl
               )
-          }
+          },
+          onLikeStory = { likedStory -> viewModel.toggleStoryLike(likedStory) },
+          onReplyStory = { repliedStory, replyText -> viewModel.sendStoryReply(repliedStory, replyText) },
+          likedStoryIds = likedStoryIds
         )
       }
     }

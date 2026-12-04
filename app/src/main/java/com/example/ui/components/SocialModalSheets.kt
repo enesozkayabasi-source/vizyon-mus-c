@@ -65,7 +65,8 @@ fun ActivityCommentsSheet(
   activity: ActivityFeedItem,
   commentsState: UiState<List<ActivityComment>>,
   onDismiss: () -> Unit,
-  onSubmitComment: (String) -> Unit
+  onSubmitComment: (String) -> Unit,
+  onRetry: () -> Unit = {}
 ) {
   var commentText by remember { mutableStateOf("") }
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -119,7 +120,11 @@ fun ActivityCommentsSheet(
         }
         is UiState.Error -> {
           Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().weight(1f)) {
-            Text(commentsState.message, color = MaterialTheme.colorScheme.error)
+            StudioRetryStatusCard(
+              message = commentsState.message,
+              onRetry = onRetry,
+              testTagPrefix = "comments_retry"
+            )
           }
         }
         is UiState.Success -> {
@@ -151,11 +156,16 @@ fun ActivityCommentsSheet(
               }
             }
           } else {
+            val uniqueComments =
+              comments.distinctBy { it.id.ifBlank { "${it.userId}_${it.createdAt?.seconds ?: 0L}_${it.text.hashCode()}" } }
             LazyColumn(
               verticalArrangement = Arrangement.spacedBy(10.dp),
               modifier = Modifier.fillMaxWidth().weight(1f)
             ) {
-              items(comments, key = { it.id }) { comment ->
+              items(
+                uniqueComments,
+                key = { it.id.ifBlank { "${it.userId}_${it.createdAt?.seconds ?: 0L}_${it.text.hashCode()}" } }
+              ) { comment ->
                 GlassStudioCard(
                   cornerRadius = 16.dp,
                   modifier = Modifier.testTag("activity_comment_item_${comment.id}")
@@ -347,7 +357,8 @@ fun ActivityLikersModalSheet(
   activity: ActivityFeedItem,
   likersState: UiState<List<ActivityLikeUser>>,
   onDismiss: () -> Unit,
-  onOpenListenerProfile: (ActivityLikeUser) -> Unit
+  onOpenListenerProfile: (ActivityLikeUser) -> Unit,
+  onRetry: () -> Unit = {}
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -412,7 +423,11 @@ fun ActivityLikersModalSheet(
         }
         is UiState.Error -> {
           Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().weight(1f)) {
-            Text(likersState.message, color = MaterialTheme.colorScheme.error)
+            StudioRetryStatusCard(
+              message = likersState.message,
+              onRetry = onRetry,
+              testTagPrefix = "likers_retry"
+            )
           }
         }
         is UiState.Success -> {
@@ -444,12 +459,17 @@ fun ActivityLikersModalSheet(
               }
             }
           } else {
+            val uniqueLikers =
+              likers.distinctBy { it.userId.ifBlank { it.id }.ifBlank { it.hashCode().toString() } }
             LazyColumn(
               contentPadding = PaddingValues(bottom = 16.dp),
               verticalArrangement = Arrangement.spacedBy(10.dp),
               modifier = Modifier.fillMaxWidth().weight(1f)
             ) {
-              items(likers, key = { it.userId.ifBlank { it.id } }) { liker ->
+              items(
+                uniqueLikers,
+                key = { it.userId.ifBlank { it.id }.ifBlank { it.hashCode().toString() } }
+              ) { liker ->
                 val uid = liker.userId.ifBlank { liker.id }
                 GlassStudioCard(
                   cornerRadius = 16.dp,

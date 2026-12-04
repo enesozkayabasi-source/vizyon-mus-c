@@ -23,6 +23,7 @@ import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Looper
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -537,7 +538,8 @@ object VizyonNotificationHelper {
         timestampMs = nowMs,
         avatarBitmap = avatarBitmap,
         entries = entries,
-        silentUpdate = true
+        silentUpdate = true,
+        markThreadAsRead = delivered
       )
     runCatching {
       NotificationManagerCompat.from(appCtx).notify(threadNotifId, builder.build())
@@ -553,6 +555,15 @@ object VizyonNotificationHelper {
     val channelId = channelForType(type)
 
     val displayNameOnly = cleanDisplayNameOnly(notification.senderName)
+    if (notification.senderId.isNotBlank() && notification.senderId != "vizyon_channel_probe") {
+      NotificationDispatchGuard.cachePeerIdentity(
+        context = appCtx,
+        peerId = notification.senderId,
+        displayName = displayNameOnly,
+        handle = notification.senderHandle,
+        avatarUrl = notification.senderAvatarUrl
+      )
+    }
     val cleanBody = sanitizeNotificationMessage(notification)
     val timestampMs = notification.createdAt?.toDate()?.time ?: System.currentTimeMillis()
     val clockLabel =
@@ -709,7 +720,8 @@ object VizyonNotificationHelper {
     timestampMs: Long,
     avatarBitmap: Bitmap,
     entries: List<MessagingHistoryEntry>,
-    silentUpdate: Boolean
+    silentUpdate: Boolean,
+    markThreadAsRead: Boolean = false
   ): NotificationCompat.Builder {
     val intent =
       Intent(appCtx, MainActivity::class.java).apply {
@@ -804,8 +816,11 @@ object VizyonNotificationHelper {
         .getOrDefault(Color.parseColor("#2979FF"))
 
     val subTextBadge =
-      if (isMessagingCategory && entries.size > 1) "${entries.size} mesaj"
-      else type.label
+      when {
+        markThreadAsRead -> "Okundu • Yanıtlandı"
+        isMessagingCategory && entries.size > 1 -> "${entries.size} mesaj"
+        else -> type.label
+      }
 
     val builder =
       NotificationCompat.Builder(appCtx, channelId)
@@ -815,7 +830,7 @@ object VizyonNotificationHelper {
         .setContentTitle(displayNameOnly)
         .setContentText(cleanBody)
         .setSubText(buildVizyonNotificationSubText(subTextBadge, clockLabel))
-        .setNumber(entries.size.coerceAtLeast(1))
+        .setNumber(if (markThreadAsRead) 0 else entries.size.coerceAtLeast(1))
         .setSound(customSoundUri(appCtx))
         .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -886,35 +901,37 @@ object VizyonNotificationHelper {
       )
     }
 
-    val markReadIntent =
-      Intent(appCtx, VizyonNotificationActionReceiver::class.java).apply {
-        action = ACTION_MARK_READ
-        data = Uri.parse("vizyon://mark_read/$threadNotifId/${sanitizeFirestoreId(notificationId).ifBlank { "msg" }}")
-        putExtra(EXTRA_NOTIF_ID, notificationId)
-        putExtra(EXTRA_NOTIF_THREAD_ID, threadNotifId)
-        putExtra(EXTRA_NOTIF_CHANNEL_ID, channelId)
-        putExtra(EXTRA_NOTIF_SENDER_ID, replyPeerId.ifBlank { senderId })
-        putExtra(EXTRA_NOTIF_SENDER_NAME, displayNameOnly)
-        putExtra(EXTRA_NOTIF_RECIPIENT_ID, recipientId)
-      }
-    val markReadRequestCode = "markread_${channelId}_${senderKey}".hashCode()
-    val markReadPendingIntent =
-      PendingIntent.getBroadcast(
-        appCtx,
-        markReadRequestCode,
-        markReadIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    if (!markThreadAsRead) {
+      val markReadIntent =
+        Intent(appCtx, VizyonNotificationActionReceiver::class.java).apply {
+          action = ACTION_MARK_READ
+          data = Uri.parse("vizyon://mark_read/$threadNotifId/${sanitizeFirestoreId(notificationId).ifBlank { "msg" }}")
+          putExtra(EXTRA_NOTIF_ID, notificationId)
+          putExtra(EXTRA_NOTIF_THREAD_ID, threadNotifId)
+          putExtra(EXTRA_NOTIF_CHANNEL_ID, channelId)
+          putExtra(EXTRA_NOTIF_SENDER_ID, replyPeerId.ifBlank { senderId })
+          putExtra(EXTRA_NOTIF_SENDER_NAME, displayNameOnly)
+          putExtra(EXTRA_NOTIF_RECIPIENT_ID, recipientId)
+        }
+      val markReadRequestCode = "markread_${channelId}_${senderKey}".hashCode()
+      val markReadPendingIntent =
+        PendingIntent.getBroadcast(
+          appCtx,
+          markReadRequestCode,
+          markReadIntent,
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+      builder.addAction(
+        NotificationCompat.Action.Builder(
+          R.drawable.ic_notif_mark_read,
+          "Okundu İşaretle",
+          markReadPendingIntent
+        )
+          .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+          .setShowsUserInterface(false)
+          .build()
       )
-    builder.addAction(
-      NotificationCompat.Action.Builder(
-        R.drawable.ic_notif_mark_read,
-        "Okundu İşaretle",
-        markReadPendingIntent
-      )
-        .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
-        .setShowsUserInterface(false)
-        .build()
-    )
+    }
 
     return builder
   }

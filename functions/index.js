@@ -152,3 +152,118 @@ exports.onNotificationCreatedSendFcm = onDocumentCreated(
     }
   }
 );
+
+/**
+ * Direct-message backup trigger: fires whenever a message document is created under
+ * chats/{chatId}/messages/{messageId}. Guarantees high-priority data-only FCM push
+ * even for older APK versions or flaky client notification writes.
+ * Client NotificationDispatchGuard deduplicates by sender+type+body+timestamp.
+ */
+exports.onDirectMessageCreatedSendFcm = onDocumentCreated(
+  {
+    document: "chats/{chatId}/messages/{messageId}",
+    database: FIRESTORE_DATABASE_ID,
+    region: "europe-west1",
+    retry: false
+  },
+  async (event) => {
+    const snapshot = event.data;
+    if (!snapshot) return;
+
+    const chatId = asCleanString(event.params.chatId, 128);
+    const messageId = asCleanString(event.params.messageId, 128);
+    if (!chatId || !messageId) return;
+
+    const msg = snapshot.data() || {};
+    if (msg.deletedForEveryone === true) return;
+
+    const senderId = asCleanString(msg.senderId, 128);
+    const participants = Array.isArray(msg.participantIds) ? msg.participantIds : [];
+    const recipientId = asCleanString(
+      participants.find((id) => typeof id === "string" && id.trim() && id.trim() !== senderId) || "",
+      128
+    );
+    if (!senderId || !recipientId || recipientId === senderId) return;
+
+    const db = getFirestore(FIRESTORE_DATABASE_ID);
+    const blockSnap = await db
+      .collection("users")
+      .doc(recipientId)
+      .collection("blocked_users")
+      .doc(senderId)
+      .get();
+    if (blockSnap.exists) return;
+
+    const userRef = db.collection("users").doc(recipientId);
+    const userSnap = await userRef.get();
+    if (!userSnap.exists) return;
+
+    const user = userSnap.data() || {};
+    if (user.fcmPushEnabled === false) return;
+
+    const fcmToken = asCleanString(user.fcmToken, 512);
+    if (!fcmToken) return;
+
+    const msgTypeRaw = asCleanString(msg.messageType, 32).toUpperCase();
+    const type = msgTypeRaw === "VOICE" ? "VOICE_MESSAGE" : "MESSAGE";
+    const channelId = channelForNotificationType(type);
+    const trackId = asCleanString(msg.trackId, 128);
+    const trackTitle = asCleanString(msg.trackTitle, 160);
+    const rawText = asCleanString(msg.text, 240);
+    const bodyText =
+      trackTitle && !rawText.includes(trackTitle)
+        ? `${rawText || "Sana bir şarkı önerdi"} (♪ ${trackTitle})`.slice(0, 240)
+        : rawText || "Sana yeni bir mesaj gönderdi";
+
+    const sentTimeMs =
+      msg.createdAt && typeof msg.createdAt.toMillis === "function"
+        ? String(msg.createdAt.toMillis())
+        : typeof msg.createdAt === "number" && msg.createdAt > 0
+          ? String(msg.createdAt)
+          : String(Date.now());
+
+    const payload = {
+      token: fcmToken,
+      android: {
+        priority: "high",
+        ttl: 2419200000
+      },
+      data: {
+        notificationId: `chatmsg_${messageId}`,
+        recipientId,
+        senderId,
+        senderName: asCleanString(msg.senderName, 50) || "Vizyon Dinleyicisi",
+        senderHandle: asCleanString(msg.senderHandle, 30),
+        senderAvatarUrl: asHttpAvatarUrl(msg.senderAvatarUrl),
+        type,
+        channelId,
+        message: bodyText,
+        trackId,
+        trackTitle,
+        targetType: "CHAT",
+        targetId: senderId,
+        sentTimeMs
+      }
+    };
+
+    try {
+      const fcmMsgId = await getMessaging().send(payload);
+      logger.info("Sent backup DM FCM push", { chatId, messageId, recipientId, fcmMsgId });
+    } catch (err) {
+      const code = err && err.code ? String(err.code) : "";
+      logger.warn("Failed backup DM FCM push", { chatId, messageId, recipientId, code, err: String(err) });
+      if (STALE_TOKEN_ERROR_CODES.has(code)) {
+        const latestSnap = await userRef.get();
+        const latestToken = latestSnap.exists ? asCleanString((latestSnap.data() || {}).fcmToken, 512) : "";
+        if (latestToken === fcmToken) {
+          await userRef.update({
+            fcmToken: "",
+            fcmPushEnabled: false,
+            updatedAt: FieldValue.serverTimestamp()
+          });
+        }
+      }
+    }
+  }
+);
+

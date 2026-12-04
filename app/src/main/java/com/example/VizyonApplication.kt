@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.os.Build
+import android.util.Log
 import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -13,13 +14,20 @@ import com.example.notifications.VizyonNotificationHelper
 import com.example.security.PasscodeSecurityHelper
 import com.example.util.DevicePerfHelper
 import com.google.firebase.FirebaseApp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class VizyonApplication : Application(), ImageLoaderFactory {
-  private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val appExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+    if (throwable !is CancellationException) {
+      Log.w("VizyonApplication", "Background appScope error", throwable)
+    }
+  }
+  private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + appExceptionHandler)
 
   override fun onCreate() {
     super.onCreate()

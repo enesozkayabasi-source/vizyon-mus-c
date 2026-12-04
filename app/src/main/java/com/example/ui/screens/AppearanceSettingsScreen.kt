@@ -63,6 +63,8 @@ import com.example.model.AppAppearanceConfig
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
 import com.example.model.BlockedUser
+import com.example.model.ChatBackgroundTheme
+import com.example.model.ChatBubbleStyle
 import com.example.model.ChatPrivacy
 import com.example.model.CornerDensity
 import com.example.model.MusicTrack
@@ -125,6 +127,10 @@ fun AppearanceSettingsScreen(
   onUnblockUser: (String) -> Unit = {},
   onOpenDataSafety: () -> Unit = {},
   onDefaultStoryThemeChange: (StoryCardTheme) -> Unit = {},
+  onChatBackgroundThemeChange: (ChatBackgroundTheme) -> Unit = {},
+  onChatBubbleStyleChange: (ChatBubbleStyle) -> Unit = {},
+  onPickChatWallpaper: (Uri) -> Unit = {},
+  onResetChatWallpaper: () -> Unit = {},
   onUpdateFavoriteGenres: (List<String>) -> Unit = {},
   onOpenFollowLists: () -> Unit = {},
   onSyncCloudBackupNow: () -> Unit = {},
@@ -284,6 +290,10 @@ fun AppearanceSettingsScreen(
             onCornerDensityChange = onCornerDensityChange,
             onLanguageChange = onLanguageChange,
             onDefaultStoryThemeChange = onDefaultStoryThemeChange,
+            onChatBackgroundThemeChange = onChatBackgroundThemeChange,
+            onChatBubbleStyleChange = onChatBubbleStyleChange,
+            onPickChatWallpaper = onPickChatWallpaper,
+            onResetChatWallpaper = onResetChatWallpaper,
             onUpdateFavoriteGenres = onUpdateFavoriteGenres,
             onSaveVaultPasscode = onSaveVaultPasscode,
             onUpdateVaultSettings = onUpdateVaultSettings,

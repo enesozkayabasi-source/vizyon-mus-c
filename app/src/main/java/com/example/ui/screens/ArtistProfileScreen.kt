@@ -225,7 +225,8 @@ fun ArtistProfileScreen(
               )
             }
 
-            items(topTracks, key = { it.trackId }) { track ->
+            val uniqueTopTracks = topTracks.distinctBy { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }
+            items(uniqueTopTracks, key = { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }) { track ->
               val safeId = sanitizeFirestoreId(track.trackId)
               Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                 TrackRowItem(
@@ -327,7 +328,16 @@ fun ArtistProfileScreen(
                     )
                   }
                 } else {
-                  items(fanPostsState.data, key = { it.id }) { post ->
+                  val uniquePosts =
+                    fanPostsState.data.distinctBy {
+                      it.id.ifBlank { "${it.userId}_${it.createdAt?.seconds ?: 0L}_${it.message.hashCode()}" }
+                    }
+                  items(
+                    uniquePosts,
+                    key = {
+                      it.id.ifBlank { "${it.userId}_${it.createdAt?.seconds ?: 0L}_${it.message.hashCode()}" }
+                    }
+                  ) { post ->
                     val tag = FanPostTag.fromRaw(post.tag)
                     GlassStudioCard(
                       highlighted = false,

@@ -1,10 +1,16 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,11 +31,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mood
@@ -47,6 +55,7 @@ import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -253,11 +263,11 @@ object StickerCatalog {
   val EMOJI_CATEGORIES = listOf(
     EmojiCategory(
       "Sık Kullanılanlar", "⭐",
-      listOf("❤️", "🔥", "😂", "👏", "🎵", "😮", "🙌", "💯", "😎", "✨", "😍", "🎉", "🎸", "🎧", "👑", "🚀", "⚡", "☕", "🌙", "🤩", "❤️‍🔥", "🥰", "🥳", "🙏", "💪", "👍", "✨", "💯", "🎯", "🤩", "🙌", "🔥")
+      listOf("❤️", "🔥", "😂", "👏", "🎵", "😮", "🙌", "💯", "😎", "✨", "😍", "🎉", "🎸", "🎧", "👑", "🚀", "⚡", "☕", "🌙", "🤩", "❤️‍🔥", "🥰", "🥳", "🙏", "💪", "👍", "🎯")
     ),
     EmojiCategory(
       "Müzik & Ses", "🎵",
-      listOf("🎵", "🎶", "🎸", "🎧", "🎤", "🎹", "🥁", "🎷", "🎺", "🎻", "🪗", "🪘", "📻", "💽", "💾", "📀", "📼", "🎚️", "🎛️", "🎙️", "🔊", "🔉", "🔈", "🔇", "📢", "📣", "🔔", "🔕", "🎼", "🎙️")
+      listOf("🎵", "🎶", "🎸", "🎧", "🎤", "🎹", "🥁", "🎷", "🎺", "🎻", "🪗", "🪘", "📻", "💽", "💾", "📀", "📼", "🎚️", "🎛️", "🎙️", "🔊", "🔉", "🔈", "🔇", "📢", "📣", "🔔", "🔕", "🎼")
     ),
     EmojiCategory(
       "İfadeler & Duygular", "😀",
@@ -265,10 +275,10 @@ object StickerCatalog {
         "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩", "😘", "😗", "😚", "😙",
         "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🤫", "🤔", "🤐", "🤨", "😐", "😑", "😶", "😏", "😒", "🙄", "😬", "😮‍💨",
         "😌", "😔", "🤤", "😴", "😷", "🤒", "🤕", "🤢", "🤮", "🤧", "🤠", "🥳", "😎", "🤓", "🧐", "😕", "😟", "🙁", "😮", "😲",
-        "😳", "pleading_face", "anguished", "fearful", "😰", "disappointed", "sob", "scream", "confounded", "persevering",
-        "😓", "weary", "🥱", "😤", "rage", "😡", "🤬", "😈", "👿", "💀", "👻", "👽", "🤖", "🎃", "🐱", "😸", "😹", "🐵", "🙈", "🙉", "🙊",
-        "👋", "🤚", "🖐️", "✋", "🖖", "👌", "🤌", "🤏", "🤞", "🤟", "🤘", "🤙", "👈", "👉", "👆", "🖕", "👇", "✊", "👊", "👏", "🙌", "👐", "🤲", "🤝", "🙏",
-        "✍️", "💅", "💪", "🦵", "🦶", "👂", "👃", "🧠", "👀", "👁️", "👅", "💋", "👶", "👦", "👧", "👨", "👩", "🧓", "👴", "👵", "🦸", "🦹", "🧙", "🧚", "🧛", "🧜", "🧝", "🧞", "🧟", "💆", "💇", "🚶", "🧍", "🧎", "🏃", "💃", "🕺", "👫", "👭", "👬", "💑", "👩‍❤️‍💋‍👨", "👨‍❤️‍💋‍👨", "👩‍❤️‍💋‍👩"
+        "😳", "🥺", "😧", "😨", "😰", "😞", "😭", "😱", "😖", "😣",
+        "😓", "😩", "🥱", "😤", "😠", "😡", "🤬", "😈", "👿", "💀", "👻", "👽", "🤖", "🎃", "😺", "😸", "😹", "🐵", "🙈", "🙉", "🙊",
+        "👋", "🤚", "🖐️", "✋", "🖖", "👌", "🤌", "🤏", "🤞", "🤟", "🤘", "🤙", "👈", "👉", "👆", "👇", "✊", "👊", "👏", "🙌", "👐", "🤲", "🤝", "🙏",
+        "✍️", "💅", "💪", "👀", "👅", "💋", "🦸", "🧙", "🧚", "💃", "🕺"
       )
     ),
     EmojiCategory(
@@ -276,9 +286,9 @@ object StickerCatalog {
       listOf(
         "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐔", "🐧", "🐦", "🐤", "🦆",
         "🦅", "🦉", "🦇", "🐺", "🐗", "🐴", "🦄", "🐝", "🐛", "🦋", "🐌", "🐞", "🐜", "🦟", "🦗", "🕷️", "🕸️", "🐢", "🐍", "🦎",
-        "🐙", "🦑", "🦐", "🦞", "🦀", "🐡", "🐠", "🐟", "🐬", "🐳", "🦈", "🐊", "🐆", "🦓", "🦍", "🦧", "🐘", "🦛", "🦏", "🐪", "🦒", "🦘", "🐃", "🐄", "🐂", "🐏", "🐑", "🐐", "🦙", "🐩", "🐕", "🐖", "🐗", "🐾", "🐉",
+        "🐙", "🦑", "🦐", "🦞", "🦀", "🐡", "🐠", "🐟", "🐬", "🐳", "🦈", "🐊", "🐆", "🦓", "🦍", "🦧", "🐘", "🦛", "🦏", "🐪", "🦒", "🦘", "🐃", "🐄", "🐂", "🐏", "🐑", "🐐", "🦙", "🐩", "🐕", "🐾", "🐉",
         "🌵", "🎄", "🌲", "🌳", "🌴", "🌱", "🌿", "☘️", "🍀", "🎍", "🍃", "🍂", "🍁", "🍄", "🌸", "🌷", "🌹", "🥀", "🌻", "💐",
-        "🌺", "🌸", "🌼"
+        "🌺", "🌼"
       )
     ),
     EmojiCategory(
@@ -350,7 +360,7 @@ fun StickerCard(
     Box(
       modifier = Modifier
         .background(brush)
-        .padding(if (isLargePreview) 16.dp else 10.dp),
+        .padding(if (isLargePreview) 12.dp else 10.dp),
       contentAlignment = Alignment.Center
     ) {
       Column(
@@ -360,7 +370,7 @@ fun StickerCard(
         // Emoji avatar
         Box(
           modifier = Modifier
-            .size(if (isLargePreview) 64.dp else 42.dp)
+            .size(if (isLargePreview) 56.dp else 42.dp)
             .background(Color.Black.copy(alpha = 0.35f), CircleShape)
             .border(1.5.dp, sticker.accentColor.copy(alpha = 0.6f), CircleShape),
           contentAlignment = Alignment.Center
@@ -608,6 +618,7 @@ fun ChatStickerAndEmojiDrawer(
 
           Spacer(modifier = Modifier.height(4.dp))
 
+          val distinctEmojis = remember(activeCategory.title) { activeCategory.emojis.distinct() }
           LazyVerticalGrid(
             columns = GridCells.Fixed(7),
             modifier = Modifier
@@ -617,7 +628,7 @@ fun ChatStickerAndEmojiDrawer(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
           ) {
-            items(activeCategory.emojis, key = { e -> "${activeCategory.title}_$e" }) { emoji ->
+            gridItemsIndexed(distinctEmojis, key = { idx, e -> "${activeCategory.title}_${idx}_$e" }) { _, emoji ->
               Box(
                 modifier = Modifier
                   .size(42.dp)
@@ -641,60 +652,139 @@ fun ChatStickerAndEmojiDrawer(
 }
 
 /**
- * Long-press quick message reaction bar.
- * Floats above or below the target message bubble.
+ * Modern frosted-glass floating reaction capsule with spring scale-in animation
+ * and glowing active ring for the user's selected emoji reaction.
  */
 @Composable
 fun MessageReactionBar(
   onSelectEmoji: (emoji: String) -> Unit,
   onDismiss: () -> Unit,
+  selectedEmoji: String? = null,
+  onDeleteClick: (() -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
+  val capsuleScale = remember { Animatable(0.76f) }
+  LaunchedEffect(Unit) {
+    capsuleScale.animateTo(
+      targetValue = 1f,
+      animationSpec =
+        spring(
+          dampingRatio = Spring.DampingRatioMediumBouncy,
+          stiffness = Spring.StiffnessMedium
+        )
+    )
+  }
+
+  val primary = MaterialTheme.colorScheme.primary
+  val secondary = MaterialTheme.colorScheme.secondary
+
   Surface(
     modifier = modifier
-      .shadow(12.dp, CircleShape)
-      .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+      .scale(capsuleScale.value)
+      .shadow(18.dp, RoundedCornerShape(999.dp))
       .testTag("message_reaction_bar"),
-    shape = CircleShape,
-    color = MaterialTheme.colorScheme.surfaceContainerHighest
+    shape = RoundedCornerShape(999.dp),
+    color = Color(0xDB0D1426),
+    border =
+      BorderStroke(
+        width = 1.2.dp,
+        brush =
+          Brush.horizontalGradient(
+            listOf(
+              Color.White.copy(alpha = 0.42f),
+              primary.copy(alpha = 0.65f),
+              secondary.copy(alpha = 0.48f)
+            )
+          )
+      )
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp)
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
+      verticalAlignment = Alignment.CenterVertically
     ) {
       StickerCatalog.REACTION_PRESETS.forEach { emoji ->
+        GlassReactionPillItem(
+          emoji = emoji,
+          isSelected = selectedEmoji == emoji,
+          accentColor = primary,
+          onClick = {
+            onSelectEmoji(emoji)
+            onDismiss()
+          }
+        )
+      }
+      if (onDeleteClick != null) {
         Box(
           modifier = Modifier
             .size(44.dp)
             .clip(CircleShape)
+            .background(Color(0x33EF4444))
             .clickable(
               role = Role.Button,
-              onClickLabel = "$emoji tepkisi ver",
+              onClickLabel = "Mesajı sil",
               onClick = {
-                onSelectEmoji(emoji)
                 onDismiss()
+                onDeleteClick()
               }
             )
-            .testTag("reaction_preset_$emoji"),
+            .testTag("reaction_bar_delete_btn"),
           contentAlignment = Alignment.Center
         ) {
-          Text(text = emoji, fontSize = 22.sp)
+          Icon(
+            imageVector = Icons.Default.DeleteOutline,
+            contentDescription = "Mesajı sil",
+            tint = Color(0xFFFCA5A5),
+            modifier = Modifier.size(20.dp)
+          )
         }
       }
-
-      IconButton(
-        onClick = onDismiss,
-        modifier = Modifier
-          .size(36.dp)
-          .testTag("dismiss_reaction_bar_btn")
-      ) {
-        Icon(
-          Icons.Default.Close,
-          contentDescription = "Vazgeç",
-          modifier = Modifier.size(18.dp)
-        )
-      }
     }
+  }
+}
+
+@Composable
+private fun GlassReactionPillItem(
+  emoji: String,
+  isSelected: Boolean,
+  accentColor: Color,
+  onClick: () -> Unit
+) {
+  val itemScale by animateFloatAsState(
+    targetValue = if (isSelected) 1.15f else 1f,
+    animationSpec = spring(dampingRatio = 0.52f, stiffness = Spring.StiffnessMedium),
+    label = "reaction_item_scale"
+  )
+  val containerColor by animateColorAsState(
+    targetValue = if (isSelected) accentColor.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.06f),
+    label = "reaction_item_bg"
+  )
+
+  Box(
+    modifier = Modifier
+      .size(48.dp)
+      .scale(itemScale)
+      .clip(CircleShape)
+      .background(containerColor)
+      .then(
+        if (isSelected) {
+          Modifier.border(
+            width = 1.8.dp,
+            brush = Brush.radialGradient(listOf(Color.White.copy(alpha = 0.9f), accentColor)),
+            shape = CircleShape
+          )
+        } else {
+          Modifier
+        }
+      )
+      .clickable(
+        role = Role.Button,
+        onClickLabel = "$emoji tepkisi ver",
+        onClick = onClick
+      )
+      .testTag("reaction_preset_$emoji"),
+    contentAlignment = Alignment.Center
+  ) {
+    Text(text = emoji, fontSize = 21.sp)
   }
 }

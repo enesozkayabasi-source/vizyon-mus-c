@@ -58,3 +58,53 @@ fun handleFirestoreError(
   Log.e("FirestoreError", "Firestore Error: $jsonString")
   return jsonString
 }
+
+fun isFirestoreQuotaExceeded(exception: Throwable?): Boolean {
+  if (exception == null) return false
+  val chain = generateSequence(exception) { it.cause }
+  return chain.any { t ->
+    (t is FirebaseFirestoreException && t.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED) ||
+      (t.message?.contains("RESOURCE_EXHAUSTED", ignoreCase = true) == true) ||
+      (t.message?.contains("Quota limit exceeded", ignoreCase = true) == true) ||
+      (t.message?.contains("Quota exceeded", ignoreCase = true) == true)
+  }
+}
+
+fun isFirestoreTerminalError(exception: Throwable?): Boolean {
+  if (exception == null) return false
+  if (isFirestoreQuotaExceeded(exception)) return true
+  val chain = generateSequence(exception) { it.cause }
+  return chain.any { t ->
+    t is FirebaseFirestoreException &&
+      (t.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+        t.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ||
+        t.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION)
+  }
+}
+
+fun friendlyFirestoreErrorMessage(
+  exception: Throwable?,
+  fallback: String = "İşlem tamamlanamadı.",
+  quotaMessage: String = "Günlük bulut okuma kotası geçici olarak doldu. Lütfen biraz sonra tekrar dene."
+): String {
+  if (exception == null) return fallback
+  if (isFirestoreQuotaExceeded(exception)) return quotaMessage
+  val chain = generateSequence(exception) { it.cause }
+  val fsEx = chain.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+  if (fsEx != null) {
+    return when (fsEx.code) {
+      FirebaseFirestoreException.Code.PERMISSION_DENIED -> "Bu işlem için yetkin yok veya kullanıcı seni engellemiş olabilir."
+      FirebaseFirestoreException.Code.UNAUTHENTICATED -> "Devam etmek için Google hesabınla oturum açmalısın."
+      FirebaseFirestoreException.Code.UNAVAILABLE,
+      FirebaseFirestoreException.Code.DEADLINE_EXCEEDED -> "Bağlantı zaman aşımına uğradı. İnternetini kontrol edip tekrar dene."
+      else -> fallback
+    }
+  }
+  val msg = exception.localizedMessage?.trim().orEmpty()
+  return if (msg.isBlank() || msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) || msg.length > 160) {
+    fallback
+  } else {
+    msg
+  }
+}
+

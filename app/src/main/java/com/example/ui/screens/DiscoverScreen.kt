@@ -34,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,8 +52,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.model.AppLanguage
 import com.example.model.ArtistSummary
 import com.example.model.MusicCategory
+import com.example.model.MusicCategoryGroup
 import com.example.model.MusicTrack
 import com.example.model.UiState
 import com.example.model.sanitizeFirestoreId
@@ -76,6 +79,7 @@ fun DiscoverScreen(
   userPhotoUrl: String,
   unreadNotificationCount: Int,
   preferredGenres: List<String>,
+  preferredLanguage: AppLanguage = AppLanguage.TURKISH,
   currentTrackId: String?,
   isPlaying: Boolean,
   favoriteIds: Set<String>,
@@ -91,7 +95,47 @@ fun DiscoverScreen(
   onShareTrack: (MusicTrack) -> Unit,
   onOpenStudio: () -> Unit
 ) {
+  val allowGlobalContent =
+    remember(preferredGenres, preferredLanguage) {
+      preferredLanguage == AppLanguage.ENGLISH ||
+        preferredGenres.any { label ->
+          MusicCategory.entries.any { it.label == label && it.group == MusicCategoryGroup.GLOBAL }
+        }
+    }
+  val visibleCategories =
+    remember(allowGlobalContent, preferredGenres) {
+      val eligible =
+        if (allowGlobalContent) MusicCategory.entries
+        else MusicCategory.entries.filter { it.group != MusicCategoryGroup.GLOBAL }
+      val prefSet = preferredGenres.toSet()
+      eligible.sortedByDescending { it.label in prefSet }
+    }
   var selectedCategory by remember { mutableStateOf<MusicCategory?>(null) }
+  LaunchedEffect(visibleCategories) {
+    if (selectedCategory != null && selectedCategory !in visibleCategories) {
+      selectedCategory = null
+    }
+  }
+  val globalCategoryLabels =
+    remember {
+      MusicCategory.entries.filter { it.group == MusicCategoryGroup.GLOBAL }.map { it.label }.toSet()
+    }
+  val rawSuccessData = (catalogState as? UiState.Success)?.data
+  val scopedTracks =
+    remember(rawSuccessData?.tracks, allowGlobalContent) {
+      val tracks = rawSuccessData?.tracks.orEmpty()
+      if (allowGlobalContent) tracks
+      else tracks.filterNot { it.categoryTag in globalCategoryLabels }
+    }
+  val scopedArtists =
+    remember(rawSuccessData?.artists, allowGlobalContent) {
+      val artists = rawSuccessData?.artists.orEmpty()
+      if (allowGlobalContent) artists
+      else artists.filter { artist ->
+        val primaryTag = artist.genres.firstOrNull()
+        primaryTag == null || primaryTag !in globalCategoryLabels
+      }
+    }
 
   LazyColumn(
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -155,7 +199,16 @@ fun DiscoverScreen(
 
     // Redesigned Hero Studio Stage ("Günün Vitrini") with Live Waveform & Bespoke Buttons
     item {
-      val heroTracks = (catalogState as? UiState.Success)?.data?.tracks.orEmpty()
+      val rawHeroTracks = (catalogState as? UiState.Success)?.data?.tracks.orEmpty()
+      val heroTracks =
+        remember(rawHeroTracks, allowGlobalContent) {
+          if (allowGlobalContent) rawHeroTracks
+          else {
+            val globalLabels =
+              MusicCategory.entries.filter { it.group == MusicCategoryGroup.GLOBAL }.map { it.label }.toSet()
+            rawHeroTracks.filterNot { it.categoryTag in globalLabels }
+          }
+        }
       val personalizedQueue =
         if (preferredGenres.isEmpty()) heroTracks
         else {
@@ -349,19 +402,18 @@ fun DiscoverScreen(
         }
       }
       is UiState.Success -> {
-        val data = catalogState.data
-
         // Featured Artists Carousel
-        if (data.artists.isNotEmpty()) {
+        if (scopedArtists.isNotEmpty()) {
           item {
             StudioSectionHeader(
               title = "Öne Çıkan Sanatçılar",
-              badge = "${data.artists.size} Sahne"
+              badge = "${scopedArtists.size} Sahne"
             )
           }
           item {
+            val uniqueArtists = scopedArtists.distinctBy { it.artistId.ifBlank { it.name } }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-              items(data.artists, key = { it.artistId }) { artist ->
+              items(uniqueArtists, key = { it.artistId.ifBlank { it.name } }) { artist ->
                 GlassStudioCard(
                   cornerRadius = 20.dp,
                   onClick = { onArtistClick(artist) },
@@ -402,11 +454,12 @@ fun DiscoverScreen(
 
         // Music Genre / Mood Filter Chips (ordered by user's genre preferences & listening history)
         item {
-          val visibleCategories = remember { MusicCategory.entries }
           Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             StudioSectionHeader(
               title = "Şarkı Türleri",
-              subtitle = "Tercih ettiğin türlere göre keşfet veya buradan anlık tür seç"
+              subtitle =
+                if (allowGlobalContent) "Tercih ettiğin türlere göre keşfet veya buradan anlık tür seç"
+                else "Yerli müzik seçkine göre senkronize türler"
             )
             LazyRow(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -437,13 +490,16 @@ fun DiscoverScreen(
         val activeCategory = selectedCategory
         val filteredTracks =
           if (activeCategory != null) {
-            val matching = data.tracks.filter { it.categoryTag == activeCategory.label }
-            matching.ifEmpty { data.tracks }
+            val matching = scopedTracks.filter { it.categoryTag == activeCategory.label }
+            matching.ifEmpty { scopedTracks }
           } else {
-            data.tracks
+            scopedTracks
           }
 
-        items(filteredTracks, key = { it.trackId }) { track ->
+        val uniqueTracks =
+          filteredTracks.distinctBy { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }
+
+        items(uniqueTracks, key = { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }) { track ->
           val safeId = sanitizeFirestoreId(track.trackId)
           TrackRowItem(
             track = track,

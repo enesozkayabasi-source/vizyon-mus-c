@@ -555,13 +555,15 @@ fun ShareTrackDialog(
                 }
               }
             } else {
+              val uniqueListeners =
+                sortedListeners.distinctBy { it.userId.ifBlank { it.id }.ifBlank { it.hashCode().toString() } }
               LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth().height(230.dp)
               ) {
                 items(
-                  items = sortedListeners,
-                  key = { it.userId.ifBlank { it.id } }
+                  items = uniqueListeners,
+                  key = { it.userId.ifBlank { it.id }.ifBlank { it.hashCode().toString() } }
                 ) { peer ->
                   val peerSafeId = com.example.model.sanitizeFirestoreId(peer.userId.ifBlank { peer.id })
                   val isFollowingPeer = peerSafeId in followingIds
@@ -658,11 +660,12 @@ fun AddToPlaylistDialog(
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         if (playlists.isNotEmpty()) {
+          val uniquePlaylists = playlists.distinctBy { it.id.ifBlank { it.title } }
           LazyColumn(
             modifier = Modifier.fillMaxWidth().height(180.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
           ) {
-            items(playlists, key = { it.id }) { pl ->
+            items(uniquePlaylists, key = { it.id.ifBlank { it.title } }) { pl ->
               Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(12.dp),

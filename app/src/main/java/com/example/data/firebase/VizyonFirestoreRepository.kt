@@ -1,6 +1,7 @@
 package com.example.data.firebase
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.example.model.ActivityActionType
 import com.example.model.ActivityComment
@@ -43,9 +44,12 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -55,6 +59,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
 
 class VizyonFirestoreRepository(
@@ -73,12 +78,17 @@ class VizyonFirestoreRepository(
 
   fun currentUserIdOrNull(): String? = auth.currentUser?.uid
 
+  private val validBase64DataUrlRegex =
+    Regex("^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$")
+
   private fun safeAvatarUrl(raw: String?): String {
     val clean = raw?.trim().orEmpty()
     return when {
       clean.startsWith("http://") || clean.startsWith("https://") -> clean.take(500)
-      clean.startsWith("data:image/") && clean.contains(";base64,") ->
-        clean.replace(Regex("\\s+"), "").take(24000)
+      clean.startsWith("data:image/") -> {
+        val compact = clean.replace(Regex("\\s+"), "").take(24000)
+        if (validBase64DataUrlRegex.matches(compact)) compact else ""
+      }
       else -> ""
     }
   }
@@ -158,82 +168,106 @@ class VizyonFirestoreRepository(
       val currentUid = requireUserId()
       check(currentUid == uid)
       val userRef = db.collection("users").document(uid)
-      val existing = userRef.get().await()
+      val publicRef = db.collection("public_profiles").document(uid)
+      val (existing, publicSnap) =
+        coroutineScope {
+          val uDeferred = async { userRef.get().await() }
+          val pDeferred = async { publicRef.get().await() }
+          uDeferred.await() to pDeferred.await()
+        }
       val safeName = displayName.trim().ifBlank { "Vizyon Dinleyicisi" }.take(50)
       val safeHandle = normalizeHandle(handle, safeName)
       val safePhoto = safeAvatarUrl(photoUrl)
       val safeBio = bio.trim().ifBlank { "Vizyon Music ile keşfediyor." }.take(200)
       val safeGenres = favoriteGenres.take(8).ifEmpty { listOf("Türkçe Pop", "Anadolu Rock") }
 
-      if (!existing.exists()) {
-        val privatePayload =
-          mutableMapOf<String, Any>(
-            "userId" to uid,
-            "displayName" to safeName,
-            "handle" to safeHandle,
-            "bio" to safeBio,
-            "photoUrl" to safePhoto,
-            "favoriteGenres" to safeGenres,
-            "shareActivity" to shareActivity,
-            "requireFollowApproval" to requireFollowApproval,
-            "chatPrivacy" to chatPrivacy.name,
-            "defaultStoryTheme" to defaultStoryTheme.name,
-            "rememberMe" to rememberMe,
-            "lockOnLaunch" to lockOnLaunch,
-            "onboardingCompleted" to onboardingCompleted,
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp()
-          )
-        if (securityPasscodeHash.isNotBlank() && securityPasscodeSalt.isNotBlank()) {
-          privatePayload["securityPasscodeHash"] = securityPasscodeHash.take(128)
-          privatePayload["securityPasscodeSalt"] = securityPasscodeSalt.take(64)
-        }
-        if (preferredThemeMode.isNotBlank()) privatePayload["preferredThemeMode"] = preferredThemeMode.take(32)
-        if (preferredAccentPalette.isNotBlank()) privatePayload["preferredAccentPalette"] = preferredAccentPalette.take(32)
-        if (preferredCornerDensity.isNotBlank()) privatePayload["preferredCornerDensity"] = preferredCornerDensity.take(32)
-        if (preferredLanguage.isNotBlank()) privatePayload["preferredLanguage"] = preferredLanguage.take(32)
-        if (recentTracks.isNotEmpty()) {
-          privatePayload["recentTracks"] = recentTracks.take(5).map { it.toFirestoreMap() }
-        }
-        if (fcmToken.isNotBlank()) {
-          privatePayload["fcmToken"] = fcmToken.take(512)
-          privatePayload["fcmPushEnabled"] = fcmPushEnabled
-          privatePayload["fcmUpdatedAtMillis"] = System.currentTimeMillis()
-        }
-        userRef.set(privatePayload).await()
-      }
+      coroutineScope {
+        val userJob =
+          async {
+            if (!existing.exists()) {
+              val privatePayload =
+                mutableMapOf<String, Any>(
+                  "userId" to uid,
+                  "displayName" to safeName,
+                  "handle" to safeHandle,
+                  "bio" to safeBio,
+                  "photoUrl" to safePhoto,
+                  "favoriteGenres" to safeGenres,
+                  "shareActivity" to shareActivity,
+                  "requireFollowApproval" to requireFollowApproval,
+                  "chatPrivacy" to chatPrivacy.name,
+                  "defaultStoryTheme" to defaultStoryTheme.name,
+                  "rememberMe" to rememberMe,
+                  "lockOnLaunch" to lockOnLaunch,
+                  "onboardingCompleted" to onboardingCompleted,
+                  "createdAt" to FieldValue.serverTimestamp(),
+                  "updatedAt" to FieldValue.serverTimestamp()
+                )
+              if (securityPasscodeHash.isNotBlank() && securityPasscodeSalt.isNotBlank()) {
+                privatePayload["securityPasscodeHash"] = securityPasscodeHash.take(128)
+                privatePayload["securityPasscodeSalt"] = securityPasscodeSalt.take(64)
+              }
+              if (preferredThemeMode.isNotBlank()) privatePayload["preferredThemeMode"] = preferredThemeMode.take(32)
+              if (preferredAccentPalette.isNotBlank()) privatePayload["preferredAccentPalette"] = preferredAccentPalette.take(32)
+              if (preferredCornerDensity.isNotBlank()) privatePayload["preferredCornerDensity"] = preferredCornerDensity.take(32)
+              if (preferredLanguage.isNotBlank()) privatePayload["preferredLanguage"] = preferredLanguage.take(32)
+              if (recentTracks.isNotEmpty()) {
+                privatePayload["recentTracks"] = recentTracks.take(5).map { it.toFirestoreMap() }
+              }
+              if (fcmToken.isNotBlank()) {
+                privatePayload["fcmToken"] = fcmToken.take(512)
+                privatePayload["fcmPushEnabled"] = fcmPushEnabled
+                privatePayload["fcmUpdatedAtMillis"] = System.currentTimeMillis()
+              }
+              userRef.set(privatePayload).await()
+            } else if (onboardingCompleted && existing.getBoolean("onboardingCompleted") != true) {
+              val userUpdates = mutableMapOf<String, Any>(
+                "onboardingCompleted" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+              )
+              if (existing.getString("displayName").isNullOrBlank()) userUpdates["displayName"] = safeName
+              if (existing.getString("handle").isNullOrBlank()) userUpdates["handle"] = safeHandle
+              if (existing.getString("photoUrl").isNullOrBlank() && safePhoto.isNotBlank()) userUpdates["photoUrl"] = safePhoto
+              runCatching { userRef.update(userUpdates).await() }
+            }
+          }
 
-      val publicRef = db.collection("public_profiles").document(uid)
-      val publicSnap = publicRef.get().await()
-      if (!publicSnap.exists()) {
-        val publicPayload =
-          mapOf(
-            "userId" to uid,
-            "displayName" to safeName,
-            "handle" to safeHandle,
-            "bio" to safeBio.take(160),
-            "photoUrl" to safePhoto,
-            "discoverable" to true,
-            "shareActivity" to shareActivity,
-            "requireFollowApproval" to requireFollowApproval,
-            "chatPrivacy" to chatPrivacy.name,
-            "defaultStoryTheme" to defaultStoryTheme.name,
-            "followerCount" to 0L,
-            "followingCount" to 0L,
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp()
-          )
-        publicRef.set(publicPayload).await()
-      } else if (publicSnap.getBoolean("discoverable") == false) {
-        runCatching {
-          publicRef.update(
-            mapOf(
-              "discoverable" to true,
-              "shareActivity" to shareActivity,
-              "updatedAt" to FieldValue.serverTimestamp()
-            )
-          ).await()
-        }
+        val publicJob =
+          async {
+            if (!publicSnap.exists()) {
+              val publicPayload =
+                mapOf(
+                  "userId" to uid,
+                  "displayName" to safeName,
+                  "handle" to safeHandle,
+                  "bio" to safeBio.take(160),
+                  "photoUrl" to safePhoto,
+                  "discoverable" to true,
+                  "shareActivity" to shareActivity,
+                  "requireFollowApproval" to requireFollowApproval,
+                  "chatPrivacy" to chatPrivacy.name,
+                  "defaultStoryTheme" to defaultStoryTheme.name,
+                  "followerCount" to 0L,
+                  "followingCount" to 0L,
+                  "createdAt" to FieldValue.serverTimestamp(),
+                  "updatedAt" to FieldValue.serverTimestamp()
+                )
+              publicRef.set(publicPayload).await()
+            } else {
+              val updates = mutableMapOf<String, Any>(
+                "discoverable" to true,
+                "shareActivity" to shareActivity,
+                "updatedAt" to FieldValue.serverTimestamp()
+              )
+              if (publicSnap.getString("displayName").isNullOrBlank()) updates["displayName"] = safeName
+              if (publicSnap.getString("handle").isNullOrBlank()) updates["handle"] = safeHandle
+              if (publicSnap.getString("photoUrl").isNullOrBlank() && safePhoto.isNotBlank()) updates["photoUrl"] = safePhoto
+              runCatching { publicRef.update(updates).await() }
+            }
+          }
+
+        userJob.await()
+        publicJob.await()
       }
       Result.success(Unit)
     } catch (e: CancellationException) {
@@ -421,7 +455,8 @@ class VizyonFirestoreRepository(
   suspend fun updateLiveListeningStatus(
     userId: String,
     track: MusicTrack,
-    recentTracks: List<RecentTrackSummary> = emptyList()
+    recentTracks: List<RecentTrackSummary> = emptyList(),
+    syncPrivateUserRecentTracks: Boolean = false
   ): Result<Unit> {
     val path = "public_profiles/$userId"
     return try {
@@ -443,13 +478,15 @@ class VizyonFirestoreRepository(
       if (recentTracks.isNotEmpty()) {
         val recentPayload = recentTracks.take(5).map { it.toFirestoreMap() }
         payload["recentTracks"] = recentPayload
-        runCatching {
-          db.collection("users").document(userId).update(
-            mapOf(
-              "recentTracks" to recentPayload,
-              "updatedAt" to FieldValue.serverTimestamp()
-            )
-          ).await()
+        if (syncPrivateUserRecentTracks) {
+          runCatching {
+            db.collection("users").document(userId).update(
+              mapOf(
+                "recentTracks" to recentPayload,
+                "updatedAt" to FieldValue.serverTimestamp()
+              )
+            ).await()
+          }
         }
       }
       db.collection("public_profiles").document(userId)
@@ -538,16 +575,44 @@ class VizyonFirestoreRepository(
 
   fun observePublicListeners(userId: String): Flow<List<PublicProfile>> = flow {
     val path = "public_profiles"
-    emitAll(
+    fun mapPublicProfiles(snap: com.google.firebase.firestore.QuerySnapshot): List<PublicProfile> =
+      snap.documents.mapNotNull { doc ->
+        runCatching {
+          val item = doc.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          if (item != null) {
+            val effectiveId = item.userId.ifBlank { doc.id }
+            item.copy(
+              id = doc.id,
+              userId = effectiveId,
+              displayName = item.displayName.ifBlank { doc.getString("displayName") ?: "Vizyon Dinleyicisi" },
+              handle = item.handle.ifBlank { doc.getString("handle") ?: "@vizyon" }
+            )
+          } else null
+        }.getOrNull()
+      }.filter { it.discoverable }
+
+    val primaryFlow =
       db.collection("public_profiles")
-        .whereEqualTo("discoverable", true)
-        .limit(40)
+        .orderBy("updatedAt", Query.Direction.DESCENDING)
+        .limit(60)
         .snapshots()
-        .map { snap ->
-          snap.toObjects(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        .map(::mapPublicProfiles)
+        .catch { err ->
+          val fsErr = err as? FirebaseFirestoreException
+          if (fsErr?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+            emitAll(
+              db.collection("public_profiles")
+                .limit(60)
+                .snapshots()
+                .map(::mapPublicProfiles)
+            )
+          } else {
+            throw err
+          }
         }
         .wrapFirestoreErrors(userId, OperationType.LIST, path)
-    )
+
+    emitAll(primaryFlow)
   }
 
   suspend fun fetchPublicProfileOnce(userId: String): Result<PublicProfile?> {
@@ -641,7 +706,7 @@ class VizyonFirestoreRepository(
           }.await()
         }
       } else {
-        if (isBlockedByPeer(uid, targetId)) {
+        if (isBlockedByPeer(uid, targetId, preferCacheOnly = true)) {
           return Result.failure(IllegalStateException("Bu kişi tarafından engellendiniz."))
         }
         followingRef.set(
@@ -732,24 +797,22 @@ class VizyonFirestoreRepository(
       .catch { emit(false) }
   }
 
-  suspend fun isBlockedByPeer(currentUserId: String, peerUserId: String): Boolean {
+  suspend fun isBlockedByPeer(
+    currentUserId: String,
+    peerUserId: String,
+    preferCacheOnly: Boolean = false
+  ): Boolean {
     val safePeer = sanitizeFirestoreId(peerUserId)
     val safeMe = sanitizeFirestoreId(currentUserId)
     if (safePeer.isBlank() || safeMe.isBlank() || safePeer == safeMe) return false
-    val blockedByPeer =
-      runCatching {
-        db.collection("users").document(safePeer).collection("blocked_users").document(safeMe)
-          .get()
-          .await()
-          .exists()
-      }.getOrDefault(false)
+    val peerBlockDoc = db.collection("users").document(safePeer).collection("blocked_users").document(safeMe)
+    val myBlockDoc = db.collection("users").document(safeMe).collection("blocked_users").document(safePeer)
+    if (runCatching { peerBlockDoc.get(Source.CACHE).await().exists() }.getOrDefault(false)) return true
+    if (runCatching { myBlockDoc.get(Source.CACHE).await().exists() }.getOrDefault(false)) return true
+    if (preferCacheOnly) return false
+    val blockedByPeer = runCatching { peerBlockDoc.get().await().exists() }.getOrDefault(false)
     if (blockedByPeer) return true
-    return runCatching {
-      db.collection("users").document(safeMe).collection("blocked_users").document(safePeer)
-        .get()
-        .await()
-        .exists()
-    }.getOrDefault(false)
+    return runCatching { myBlockDoc.get().await().exists() }.getOrDefault(false)
   }
 
   suspend fun blockUser(
@@ -1103,7 +1166,7 @@ class VizyonFirestoreRepository(
     return try {
       val uid = auth.currentUser?.uid ?: requesterId
       check(safeRecipient != uid)
-      if (isBlockedByPeer(uid, safeRecipient)) {
+      if (isBlockedByPeer(uid, safeRecipient, preferCacheOnly = true)) {
         return Result.failure(IllegalStateException("Bu kişi tarafından engellendiniz."))
       }
       val cleanPreview =
@@ -1137,25 +1200,41 @@ class VizyonFirestoreRepository(
         payload["audioBase64"] = audioBase64.take(220_000)
         payload["audioDurationMs"] = audioDurationMs.coerceIn(0L, 30_000L)
       }
-      db.collection("users").document(safeRecipient).collection("message_requests").document(uid)
-        .set(payload)
-        .await()
-      db.collection("users").document(uid).collection("outgoing_requests").document("message_$safeRecipient")
-        .set(
-          mapOf(
-            "requesterId" to uid,
-            "recipientId" to safeRecipient,
-            "requestType" to "MESSAGE",
-            "status" to RequestStatus.PENDING.name,
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp()
-          )
-        )
-        .await()
+      coroutineScope {
+        val reqWrite =
+          async {
+            db.collection("users").document(safeRecipient).collection("message_requests").document(uid)
+              .set(payload)
+              .await()
+          }
+        val outWrite =
+          async {
+            db.collection("users").document(uid).collection("outgoing_requests").document("message_$safeRecipient")
+              .set(
+                mapOf(
+                  "requesterId" to uid,
+                  "recipientId" to safeRecipient,
+                  "requestType" to "MESSAGE",
+                  "status" to RequestStatus.PENDING.name,
+                  "createdAt" to FieldValue.serverTimestamp(),
+                  "updatedAt" to FieldValue.serverTimestamp()
+                )
+              )
+              .await()
+          }
+        reqWrite.await()
+        outWrite.await()
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
+      if (e is FirebaseFirestoreException &&
+        e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+        isBlockedByPeer(requesterId, safeRecipient)
+      ) {
+        return Result.failure(IllegalStateException("Bu kişi tarafından engellendiniz."))
+      }
       handleFirestoreError(e, OperationType.CREATE, path)
       Result.failure(e)
     }
@@ -1249,14 +1328,35 @@ class VizyonFirestoreRepository(
 
   fun observeDirectChats(userId: String): Flow<List<DirectChatThread>> = flow {
     val path = "chats"
-    emitAll(
+    val orderedFlow =
       db.collection("chats")
         .whereArrayContains("participantIds", userId)
+        .orderBy("lastMessageAtMillis", Query.Direction.DESCENDING)
         .limit(40)
         .snapshots()
         .map { snap ->
           snap.toObjects(DirectChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             .sortedByDescending { it.lastMessageAtMillis }
+        }
+    val fallbackFlow =
+      db.collection("chats")
+        .whereArrayContains("participantIds", userId)
+        .limit(50)
+        .snapshots()
+        .map { snap ->
+          snap.toObjects(DirectChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .sortedByDescending { it.lastMessageAtMillis }
+        }
+    emitAll(
+      orderedFlow
+        .catch { err ->
+          val ffe = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+          if (ffe?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+            Log.w("VizyonFirestoreRepo", "chats composite index missing; using unordered fallback query", ffe)
+            emitAll(fallbackFlow)
+          } else {
+            throw err
+          }
         }
         .wrapFirestoreErrors(userId, OperationType.LIST, path)
     )
@@ -1295,20 +1395,30 @@ class VizyonFirestoreRepository(
     return try {
       val uid = requireUserId()
       check(uid == userId)
-      if (isBlockedByPeer(uid, safePeerId)) return Result.success(Unit)
+      if (isBlockedByPeer(uid, safePeerId, preferCacheOnly = true)) return Result.success(Unit)
       val chatRef = db.collection("chats").document(chatId)
-      val snap = chatRef.get().await()
-      if (!snap.exists()) return Result.success(Unit)
-      val existingReadAt =
-        ((snap.get("lastReadAtBy") as? Map<*, *>)?.get(uid) as? Number)?.toLong() ?: 0L
       val clampedTs = readAtMillis.coerceAtLeast(0L)
-      if (clampedTs <= existingReadAt) return Result.success(Unit)
-      chatRef.update(
-        mapOf(
-          "lastReadAtBy.$uid" to clampedTs,
-          "updatedAt" to FieldValue.serverTimestamp()
-        )
-      ).await()
+      val cachedSnap = runCatching { chatRef.get(Source.CACHE).await() }.getOrNull()
+      if (cachedSnap != null && cachedSnap.exists()) {
+        val existingReadAt =
+          ((cachedSnap.get("lastReadAtBy") as? Map<*, *>)?.get(uid) as? Number)?.toLong() ?: 0L
+        if (clampedTs <= existingReadAt) return Result.success(Unit)
+      }
+      runCatching {
+        chatRef.update(
+          mapOf(
+            "lastReadAtBy.$uid" to clampedTs,
+            "updatedAt" to FieldValue.serverTimestamp()
+          )
+        ).await()
+      }.onFailure { err ->
+        val fsEx = err as? FirebaseFirestoreException
+        if (fsEx?.code != FirebaseFirestoreException.Code.NOT_FOUND &&
+          fsEx?.code != FirebaseFirestoreException.Code.PERMISSION_DENIED
+        ) {
+          throw err
+        }
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
@@ -1323,20 +1433,60 @@ class VizyonFirestoreRepository(
     }
   }
 
-  fun observeChatMessages(chatId: String, userId: String): Flow<List<DirectChatMessage>> = flow {
+  fun observeChatMessagesWithPending(
+    chatId: String,
+    userId: String
+  ): Flow<Pair<List<DirectChatMessage>, Set<String>>> = flow {
     val safeChatId = sanitizeFirestoreId(chatId)
     val path = "chats/$safeChatId/messages"
-    emitAll(
+    fun mapMessagesSnapshot(snap: com.google.firebase.firestore.QuerySnapshot): Pair<List<DirectChatMessage>, Set<String>> {
+      val pendingIds = HashSet<String>()
+      val messages =
+        snap.documents.mapNotNull { doc ->
+          if (doc.metadata.hasPendingWrites()) {
+            pendingIds.add(doc.id)
+          }
+          doc.toObject(DirectChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?.let { if (it.id.isBlank()) it.copy(id = doc.id) else it }
+        }.sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+      return messages to pendingIds
+    }
+
+    val orderedFlow =
       db.collection("chats").document(safeChatId).collection("messages")
         .whereArrayContains("participantIds", userId)
-        .limit(100)
-        .snapshots()
-        .map { snap ->
-          snap.toObjects(DirectChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+        .orderBy("createdAt", Query.Direction.DESCENDING)
+        .limit(80)
+        .snapshots(MetadataChanges.INCLUDE)
+        .map(::mapMessagesSnapshot)
+    val fallbackFlow =
+      db.collection("chats").document(safeChatId).collection("messages")
+        .whereArrayContains("participantIds", userId)
+        .limit(120)
+        .snapshots(MetadataChanges.INCLUDE)
+        .map(::mapMessagesSnapshot)
+    emitAll(
+      orderedFlow
+        .catch { err ->
+          val ffe = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+          if (ffe?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+            Log.w("VizyonFirestoreRepo", "messages composite index missing; using unordered fallback query", ffe)
+            emitAll(fallbackFlow)
+          } else {
+            throw err
+          }
         }
         .wrapFirestoreErrors(userId, OperationType.LIST, path)
     )
+  }
+
+  fun observeChatMessages(chatId: String, userId: String): Flow<List<DirectChatMessage>> =
+    observeChatMessagesWithPending(chatId, userId).map { it.first }
+
+  private fun generateChronologicalMessageId(): String {
+    val ts = System.currentTimeMillis().toString().padStart(14, '0')
+    val suffix = UUID.randomUUID().toString().replace("-", "").take(6)
+    return sanitizeFirestoreId("msg_${ts}_$suffix")
   }
 
   suspend fun sendDirectMessage(
@@ -1356,18 +1506,18 @@ class VizyonFirestoreRepository(
     storyOwnerName: String = "",
     storyTheme: String = "",
     storyNote: String = "",
-    messageId: String = sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
+    messageId: String = generateChronologicalMessageId()
   ): Result<String> {
     val peerId = sanitizeFirestoreId(peer.userId.ifBlank { peer.id })
     val chatId = buildDirectChatId(senderId, peerId)
     val resolvedMessageId =
       sanitizeFirestoreId(messageId).ifBlank {
-        sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
+        generateChronologicalMessageId()
       }
     val path = "chats/$chatId/messages/$resolvedMessageId"
     return try {
       val uid = auth.currentUser?.uid ?: senderId
-      if (isBlockedByPeer(uid, peerId)) {
+      if (isBlockedByPeer(uid, peerId, preferCacheOnly = true)) {
         return Result.failure(IllegalStateException("Bu kişi tarafından engellendiniz."))
       }
       val resolvedType =
@@ -1402,7 +1552,8 @@ class VizyonFirestoreRepository(
       val nowMs = System.currentTimeMillis()
 
       val chatRef = db.collection("chats").document(chatId)
-      val chatSnap = chatRef.get().await()
+      val msgRef = chatRef.collection("messages").document(resolvedMessageId)
+      val existingChatSnap = runCatching { chatRef.get(Source.CACHE).await() }.getOrNull()
       val threadNames =
         mapOf(
           uid to senderName.ifBlank { "Dinleyici" }.take(50),
@@ -1411,38 +1562,33 @@ class VizyonFirestoreRepository(
       val threadHandles = mapOf(uid to safeSenderHandle, peerId to safePeerHandle)
       val threadAvatars = mapOf(uid to safeSenderAvatar, peerId to safePeerAvatar)
 
-      if (!chatSnap.exists()) {
-        val chatCreatePayload =
-          mutableMapOf<String, Any>(
-            "chatId" to chatId,
-            "participantIds" to participants,
-            "participantNames" to threadNames,
-            "participantHandles" to threadHandles,
-            "participantAvatars" to threadAvatars,
-            "lastMessageText" to cleanText,
-            "lastSenderId" to uid,
-            "lastTrackTitle" to (attachedTrack?.title?.take(160) ?: ""),
-            "lastMessageAtMillis" to nowMs,
-            "lastReadAtBy" to mapOf(uid to nowMs),
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp()
-          )
-        chatRef.set(chatCreatePayload).await()
-      } else {
-        chatRef.update(
-          mapOf(
-            "participantNames" to threadNames,
-            "participantHandles" to threadHandles,
-            "participantAvatars" to threadAvatars,
-            "lastMessageText" to cleanText,
-            "lastSenderId" to uid,
-            "lastTrackTitle" to (attachedTrack?.title?.take(160) ?: ""),
-            "lastMessageAtMillis" to nowMs,
-            "lastReadAtBy.$uid" to nowMs,
-            "updatedAt" to FieldValue.serverTimestamp()
-          )
-        ).await()
-      }
+      val chatUpdatePayload =
+        mapOf(
+          "participantNames" to threadNames,
+          "participantHandles" to threadHandles,
+          "participantAvatars" to threadAvatars,
+          "lastMessageText" to cleanText,
+          "lastSenderId" to uid,
+          "lastTrackTitle" to (attachedTrack?.title?.take(160) ?: ""),
+          "lastMessageAtMillis" to nowMs,
+          "lastReadAtBy.$uid" to nowMs,
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      val chatCreatePayload =
+        mutableMapOf<String, Any>(
+          "chatId" to chatId,
+          "participantIds" to participants,
+          "participantNames" to threadNames,
+          "participantHandles" to threadHandles,
+          "participantAvatars" to threadAvatars,
+          "lastMessageText" to cleanText,
+          "lastSenderId" to uid,
+          "lastTrackTitle" to (attachedTrack?.title?.take(160) ?: ""),
+          "lastMessageAtMillis" to nowMs,
+          "lastReadAtBy" to mapOf(uid to nowMs),
+          "createdAt" to FieldValue.serverTimestamp(),
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
 
       val msgPayload =
         mutableMapOf<String, Any>(
@@ -1487,8 +1633,65 @@ class VizyonFirestoreRepository(
         msgPayload["youtubeVideoId"] = attachedTrack.youtubeVideoId.take(64)
         msgPayload["source"] = attachedTrack.source.name
       }
-      chatRef.collection("messages").document(resolvedMessageId).set(msgPayload).await()
+
+      withTimeout(8_500L) {
+        if (existingChatSnap != null && existingChatSnap.exists()) {
+          coroutineScope {
+            val chatWriteJob =
+              async {
+                try {
+                  chatRef.update(chatUpdatePayload).await()
+                } catch (updateErr: FirebaseFirestoreException) {
+                  if (updateErr.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                    chatRef.set(chatCreatePayload).await()
+                  } else {
+                    throw updateErr
+                  }
+                }
+              }
+            val msgWriteJob =
+              async {
+                try {
+                  msgRef.set(msgPayload).await()
+                } catch (msgErr: FirebaseFirestoreException) {
+                  if (msgErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    chatWriteJob.await()
+                    msgRef.set(msgPayload).await()
+                  } else {
+                    throw msgErr
+                  }
+                }
+              }
+            chatWriteJob.await()
+            msgWriteJob.await()
+          }
+        } else {
+          try {
+            chatRef.set(chatCreatePayload).await()
+          } catch (createErr: FirebaseFirestoreException) {
+            if (createErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+              // Race fallback: another client/device created the chat document concurrently
+              val serverSnap = runCatching { chatRef.get(Source.SERVER).await() }.getOrNull()
+              if (serverSnap != null && serverSnap.exists()) {
+                chatRef.update(chatUpdatePayload).await()
+              } else {
+                throw createErr
+              }
+            } else {
+              throw createErr
+            }
+          }
+          msgRef.set(msgPayload).await()
+        }
+      }
       Result.success(chatId)
+    } catch (e: TimeoutCancellationException) {
+      val timeoutEx = IllegalStateException(
+        "Mesaj sunucuya zamanında ulaşmadı (bağlantı veya bulut kotası gecikmesi). Tekrar dene.",
+        e
+      )
+      handleFirestoreError(timeoutEx, OperationType.CREATE, path)
+      Result.failure(timeoutEx)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -1914,12 +2117,19 @@ class VizyonFirestoreRepository(
     val path = "activity_feed"
     emitAll(
       db.collection("activity_feed")
-        .whereEqualTo("visibility", "PUBLIC")
-        .orderBy("createdAt", Query.Direction.DESCENDING)
-        .limit(50)
+        .limit(35)
         .snapshots()
         .map { snap ->
-          snap.toObjects(ActivityFeedItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          snap.documents.mapNotNull { doc ->
+            runCatching {
+              val item = doc.toObject(ActivityFeedItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+              if (item != null) {
+                item.copy(id = doc.id)
+              } else null
+            }.getOrNull()
+          }
+          .filter { it.visibility.isBlank() || it.visibility == "PUBLIC" }
+          .sortedByDescending { it.createdAt?.toDate()?.time ?: it.updatedAt?.toDate()?.time ?: 0L }
         }
         .wrapFirestoreErrors(userId, OperationType.LIST, path)
     )
@@ -2257,12 +2467,21 @@ class VizyonFirestoreRepository(
     val path = "stories"
     emitAll(
       db.collection("stories")
-        .whereEqualTo("visibility", "PUBLIC")
-        .orderBy("createdAt", Query.Direction.DESCENDING)
-        .limit(40)
+        .limit(35)
         .snapshots()
         .map { snap ->
-          snap.toObjects(MusicStoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          val now = System.currentTimeMillis()
+          snap.documents.mapNotNull { doc ->
+            runCatching {
+              val item = doc.toObject(MusicStoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+              if (item != null) {
+                item.copy(id = doc.id)
+              } else null
+            }.getOrNull()
+          }
+          .filter { it.visibility.isBlank() || it.visibility == "PUBLIC" }
+          .filter { it.expiresAtMillis == 0L || it.expiresAtMillis > now }
+          .sortedByDescending { it.createdAt?.toDate()?.time ?: it.updatedAt?.toDate()?.time ?: 0L }
         }
         .wrapFirestoreErrors(userId, OperationType.LIST, path)
     )
@@ -2517,13 +2736,32 @@ class VizyonFirestoreRepository(
 
   fun observeNotifications(userId: String): Flow<List<UserNotification>> = flow {
     val path = "users/$userId/notifications"
-    emitAll(
+    val orderedFlow =
       db.collection("users").document(userId).collection("notifications")
         .orderBy("createdAt", Query.Direction.DESCENDING)
-        .limit(40)
+        .limit(30)
         .snapshots()
         .map { snap ->
           snap.toObjects(UserNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+    val fallbackFlow =
+      db.collection("users").document(userId).collection("notifications")
+        .limit(30)
+        .snapshots()
+        .map { snap ->
+          snap.toObjects(UserNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+        }
+    emitAll(
+      orderedFlow
+        .catch { err ->
+          val ffe = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+          if (ffe?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+            Log.w("VizyonFirestoreRepo", "notifications index missing; using unordered fallback query", ffe)
+            emitAll(fallbackFlow)
+          } else {
+            throw err
+          }
         }
         .wrapFirestoreErrors(userId, OperationType.LIST, path)
     )
@@ -2536,18 +2774,26 @@ class VizyonFirestoreRepository(
     runCatching {
       val uid = requireUserId()
       if (uid != userId) return emptyList()
-      val query =
-        db.collection("users").document(userId).collection("notifications")
-          .orderBy("createdAt", Query.Direction.DESCENDING)
-          .limit(30)
+      val notifColl = db.collection("users").document(userId).collection("notifications")
+      val orderedQuery = notifColl.orderBy("createdAt", Query.Direction.DESCENDING).limit(30)
       val snap =
-        if (fromServerOnly) {
-          runCatching { query.get(com.google.firebase.firestore.Source.SERVER).await() }
-            .getOrElse { query.get().await() }
-        } else {
-          query.get().await()
+        try {
+          if (fromServerOnly) {
+            runCatching { orderedQuery.get(com.google.firebase.firestore.Source.SERVER).await() }
+              .getOrElse { orderedQuery.get().await() }
+          } else {
+            orderedQuery.get().await()
+          }
+        } catch (e: Throwable) {
+          val ffe = generateSequence(e) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+          if (ffe?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+            notifColl.limit(30).get().await()
+          } else {
+            throw e
+          }
         }
       snap.toObjects(UserNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
     }.getOrDefault(emptyList())
 
   suspend fun sendNotification(
@@ -2572,7 +2818,7 @@ class VizyonFirestoreRepository(
       if (safeRecipient == uid || safeRecipient == senderId) {
         if (safeRecipient == uid) return Result.success(Unit)
       }
-      if (isBlockedByPeer(uid, safeRecipient)) {
+      if (isBlockedByPeer(uid, safeRecipient, preferCacheOnly = true)) {
         return Result.failure(IllegalStateException("Bu kişi tarafından engellendiniz."))
       }
       val cleanSenderName = senderName.trim().ifBlank { "Dinleyici" }.take(50)
@@ -2611,11 +2857,39 @@ class VizyonFirestoreRepository(
       if (cleanTargetId.isNotBlank()) {
         payload["targetId"] = cleanTargetId
       }
-      db.collection("users").document(safeRecipient).collection("notifications").document(notifId)
-        .set(payload)
-        .await()
+      val notifRef = db.collection("users").document(safeRecipient).collection("notifications").document(notifId)
+      var lastWriteError: Exception? = null
+      for (attempt in 0 until 3) {
+        try {
+          withTimeout(6_000L) {
+            notifRef.set(payload).await()
+          }
+          lastWriteError = null
+          break
+        } catch (err: TimeoutCancellationException) {
+          lastWriteError = IllegalStateException("Bildirim yazma zaman aşımı", err)
+          break
+        } catch (err: Exception) {
+          if (err is CancellationException) throw err
+          val fsCode = (err as? FirebaseFirestoreException)?.code
+          if (fsCode == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+            fsCode == FirebaseFirestoreException.Code.INVALID_ARGUMENT ||
+            isFirestoreQuotaExceeded(err)
+          ) {
+            throw err
+          }
+          lastWriteError = err
+          if (attempt < 2) {
+            kotlinx.coroutines.delay(400L * (attempt + 1))
+          }
+        }
+      }
+      if (lastWriteError != null) throw lastWriteError
       FcmWorkerWakeHelper.pingWakeAsync()
       Result.success(Unit)
+    } catch (e: TimeoutCancellationException) {
+      handleFirestoreError(e, OperationType.CREATE, path)
+      Result.failure(e)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -2667,6 +2941,50 @@ class VizyonFirestoreRepository(
       }
       batch.commit().await()
       Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun markNotificationsFromSenderRead(userId: String, senderId: String): Result<Int> {
+    val safeSenderId = sanitizeFirestoreId(senderId)
+    if (safeSenderId.isBlank() || safeSenderId == "vizyon_channel_probe") return Result.success(0)
+    val path = "users/$userId/notifications"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      val notifCollection = db.collection("users").document(userId).collection("notifications")
+      val unreadSnap =
+        notifCollection
+          .whereEqualTo("read", false)
+          .limit(60)
+          .get()
+          .await()
+      val matchingRefs =
+        unreadSnap.documents.filter { doc ->
+          val docSender = sanitizeFirestoreId(doc.getString("senderId").orEmpty())
+          val docTargetId = sanitizeFirestoreId(doc.getString("targetId").orEmpty())
+          val docTargetType = doc.getString("targetType").orEmpty()
+          docSender == safeSenderId || (docTargetType.equals("CHAT", ignoreCase = true) && docTargetId == safeSenderId)
+        }.map { it.reference }
+      if (matchingRefs.isEmpty()) return Result.success(0)
+      matchingRefs.chunked(400).forEach { chunk ->
+        val batch = db.batch()
+        chunk.forEach { ref ->
+          batch.update(
+            ref,
+            mapOf(
+              "read" to true,
+              "updatedAt" to FieldValue.serverTimestamp()
+            )
+          )
+        }
+        batch.commit().await()
+      }
+      Result.success(matchingRefs.size)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {

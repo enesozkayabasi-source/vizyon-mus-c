@@ -634,4 +634,55 @@ class ExampleUnitTest {
     assertEquals(lightScheme.onSurface, lightDefaultPalette.myTextColor)
     assertEquals(lightScheme.onSurface, lightDefaultPalette.peerTextColor)
   }
+
+  @Test
+  fun tenModernChatWallpapers_coverAllCategoriesAndAdaptToLightAndDarkThemes() {
+    val presets = com.example.ui.components.STUDIO_CHAT_WALLPAPER_PRESETS
+    assertEquals(10, presets.size)
+    assertFalse(presets.contains(com.example.model.ChatBackgroundTheme.CUSTOM_PHOTO))
+    assertEquals(
+      com.example.model.ChatBackgroundTheme.TOPOGRAPHIC_MATTE,
+      com.example.model.ChatBackgroundTheme.fromRaw("topographic_matte")
+    )
+
+    val nonAllCategories =
+      com.example.model.ChatWallpaperCategory.entries.filter {
+        it != com.example.model.ChatWallpaperCategory.ALL
+      }
+    nonAllCategories.forEach { category ->
+      assertTrue(
+        "Category ${category.name} should have at least one preset",
+        presets.any { it.category == category }
+      )
+    }
+
+    val darkScheme = androidx.compose.material3.darkColorScheme()
+    val lightScheme = androidx.compose.material3.lightColorScheme()
+    presets.forEach { bg ->
+      assertTrue(bg.label.isNotBlank())
+      assertTrue(bg.subtitle.isNotBlank())
+      com.example.model.ChatBubbleStyle.entries.forEach { style ->
+        val lightPalette =
+          com.example.ui.components.resolveAdaptiveBubbleColors(
+            style = style,
+            bgTheme = bg,
+            hasCustomWallpaper = false,
+            colorScheme = lightScheme,
+            isDarkSurface = false
+          )
+        val darkPalette =
+          com.example.ui.components.resolveAdaptiveBubbleColors(
+            style = style,
+            bgTheme = bg,
+            hasCustomWallpaper = false,
+            colorScheme = darkScheme,
+            isDarkSurface = true
+          )
+        assertTrue(lightPalette.myTextColor != lightPalette.myContainer)
+        assertTrue(darkPalette.myTextColor != darkPalette.myContainer)
+        assertTrue(lightPalette.peerTextColor != lightPalette.peerContainer)
+        assertTrue(darkPalette.peerTextColor != darkPalette.peerContainer)
+      }
+    }
+  }
 }

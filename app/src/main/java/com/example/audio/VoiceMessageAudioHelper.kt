@@ -26,51 +26,58 @@ object VoiceMessageAudioHelper {
   )
 
   private val playerLock = Any()
+  private val recorderLock = Any()
   private var activeRecorder: MediaRecorder? = null
   private var activeRecordFile: File? = null
   private var activePlayer: MediaPlayer? = null
   @Volatile private var activePlayingKey: String? = null
 
   fun startRecording(context: Context): Result<File> =
-    runCatching {
-      stopPlayback()
-      discardActiveRecording()
+    synchronized(recorderLock) {
+      runCatching {
+        stopPlayback()
+        discardActiveRecordingInternal()
 
-      val appCtx = context.applicationContext
-      val outFile = File(appCtx.cacheDir, "voice_rec_${UUID.randomUUID().toString().take(8)}.m4a")
-      val recorder =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-          MediaRecorder(appCtx)
-        } else {
-          @Suppress("DEPRECATION")
-          MediaRecorder()
+        val appCtx = context.applicationContext
+        val outFile = File(appCtx.cacheDir, "voice_rec_${UUID.randomUUID().toString().take(8)}.m4a")
+        val recorder =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(appCtx)
+          } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+          }
+        recorder.apply {
+          setAudioSource(MediaRecorder.AudioSource.MIC)
+          setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+          setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+          setAudioEncodingBitRate(32_000)
+          setAudioSamplingRate(22_050)
+          setAudioChannels(1)
+          setMaxDuration(MAX_DURATION_MS.toInt())
+          setOutputFile(outFile.absolutePath)
+          prepare()
+          start()
         }
-      recorder.apply {
-        setAudioSource(MediaRecorder.AudioSource.MIC)
-        setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-        setAudioEncodingBitRate(32_000)
-        setAudioSamplingRate(22_050)
-        setAudioChannels(1)
-        setMaxDuration(MAX_DURATION_MS.toInt())
-        setOutputFile(outFile.absolutePath)
-        prepare()
-        start()
+        activeRecorder = recorder
+        activeRecordFile = outFile
+        outFile
+      }.onFailure {
+        discardActiveRecordingInternal()
       }
-      activeRecorder = recorder
-      activeRecordFile = outFile
-      outFile
-    }.onFailure {
-      discardActiveRecording()
     }
 
   suspend fun stopRecordingAndEncode(elapsedMs: Long): Result<RecordedVoiceClip> =
     withContext(Dispatchers.IO) {
       runCatching {
-        val recorder = activeRecorder
-        val file = activeRecordFile
-        activeRecorder = null
-        activeRecordFile = null
+        val (recorder, file) =
+          synchronized(recorderLock) {
+            val r = activeRecorder
+            val f = activeRecordFile
+            activeRecorder = null
+            activeRecordFile = null
+            r to f
+          }
 
         if (recorder != null) {
           runCatching { recorder.stop() }
@@ -98,6 +105,12 @@ object VoiceMessageAudioHelper {
     }
 
   fun discardActiveRecording(clipPath: String? = null) {
+    synchronized(recorderLock) {
+      discardActiveRecordingInternal(clipPath)
+    }
+  }
+
+  private fun discardActiveRecordingInternal(clipPath: String? = null) {
     runCatching { activeRecorder?.stop() }
     runCatching { activeRecorder?.reset() }
     runCatching { activeRecorder?.release() }

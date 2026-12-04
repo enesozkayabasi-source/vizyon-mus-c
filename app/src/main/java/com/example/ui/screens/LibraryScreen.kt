@@ -220,7 +220,12 @@ fun LibraryScreen(
                   contentPadding = PaddingValues(16.dp),
                   verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                  items(favTracks, key = { it.trackId }) { track ->
+                  val uniqueFavTracks =
+                    favTracks.distinctBy { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }
+                  items(
+                    uniqueFavTracks,
+                    key = { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }
+                  ) { track ->
                     TrackRowItem(
                       track = track,
                       isCurrentTrack = currentTrackId == track.trackId,
@@ -255,7 +260,8 @@ fun LibraryScreen(
                   contentPadding = PaddingValues(16.dp),
                   verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                  items(playlists, key = { it.id }) { pl ->
+                  val uniquePlaylists = playlists.distinctBy { it.id.ifBlank { it.title } }
+                  items(uniquePlaylists, key = { it.id.ifBlank { it.title } }) { pl ->
                     val accent = parseColorSafe(pl.accentColorHex, MaterialTheme.colorScheme.primary)
                     GlassStudioCard(
                       highlighted = false,
@@ -324,7 +330,8 @@ fun LibraryScreen(
                   contentPadding = PaddingValues(16.dp),
                   verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                  items(artists, key = { it.artistId }) { art ->
+                  val uniqueArtists = artists.distinctBy { it.artistId.ifBlank { it.name } }
+                  items(uniqueArtists, key = { it.artistId.ifBlank { it.name } }) { art ->
                     GlassStudioCard(
                       highlighted = false,
                       cornerRadius = 18.dp,
@@ -423,7 +430,12 @@ fun LibraryScreen(
                   }
                 }
               }
-              items(playbackHistory, key = { "hist_${it.track.trackId}" }) { record ->
+              val uniqueHistory =
+                playbackHistory.distinctBy { it.track.trackId.ifBlank { "${it.track.title}_${it.playedAtMs}" } }
+              items(
+                uniqueHistory,
+                key = { "hist_${it.track.trackId.ifBlank { "${it.track.title}_${it.playedAtMs}" }}" }
+              ) { record ->
                 val track = record.track
                 val safeId = sanitizeFirestoreId(track.trackId)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -580,7 +592,12 @@ private fun PlaylistDetailView(
         EmptyLibraryMessage("Bu listede henüz parça yok. Keşfet veya Arama ekranından parça ekleyebilirsin.")
       }
     } else {
-      items(tracks, key = { it.trackId }) { track ->
+      val uniquePlaylistTracks =
+        tracks.distinctBy { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }
+      items(
+        uniquePlaylistTracks,
+        key = { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }
+      ) { track ->
         val safeId = sanitizeFirestoreId(track.trackId)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
           TrackRowItem(

@@ -1,5 +1,6 @@
 package com.example
 
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.hasTestTag
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import com.google.firebase.Timestamp
 import com.example.model.ActivityFeedItem
 import com.example.model.ActivityLikeUser
@@ -362,6 +364,9 @@ class NotificationAndStoryOverlayRobolectricTest {
     }
 
     composeTestRule.mainClock.advanceTimeBy(400L)
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_msg_bubble_msg_single_1").performTouchInput { swipeLeft() }
+    composeTestRule.mainClock.advanceTimeBy(350L)
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("delete_chat_msg_btn_msg_single_1").performClick()
     composeTestRule.waitForIdle()
@@ -1415,8 +1420,8 @@ class NotificationAndStoryOverlayRobolectricTest {
     composeTestRule.mainClock.advanceTimeBy(300L)
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("chat_settings_sheet").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("chat_bg_theme_AMOLED_STARS").performClick()
-    composeTestRule.onNodeWithTag("chat_bubble_style_STUDIO_GRADIENT").performClick()
+    composeTestRule.onNodeWithTag("chat_bg_theme_AMOLED_STARS").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("chat_bubble_style_STUDIO_GRADIENT").performScrollTo().performClick()
     assertEquals(com.example.model.ChatBackgroundTheme.AMOLED_STARS, selectedBg)
     assertEquals(com.example.model.ChatBubbleStyle.STUDIO_GRADIENT, selectedBubble)
 
@@ -1883,5 +1888,326 @@ class NotificationAndStoryOverlayRobolectricTest {
 
     assertEquals("notif_bubble_action_2", markedId)
     assertTrue(dismissed)
+  }
+
+  @Test
+  fun notificationHelper_appendSelfReplyToNotification_clearsUnreadCountAndUpdatesToOkundu() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    org.robolectric.Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+    nm.cancelAll()
+    com.example.notifications.VizyonNotificationHelper.clearAllHistory()
+
+    val incoming =
+      UserNotification(
+        id = "n_reply_read_1",
+        senderId = "u_selin_reply",
+        senderName = "Selin Acar",
+        type = NotificationType.MESSAGE.name,
+        message = "Stüdyoda mısın?"
+      )
+    com.example.notifications.VizyonNotificationHelper.postSocialNotificationSync(context, incoming)
+    val initialActiveId =
+      nm.activeNotifications.firstOrNull()?.id
+        ?: "${com.example.notifications.VizyonNotificationHelper.CHANNEL_MESSAGES}_u_selin_reply".let {
+          "thread_$it".hashCode()
+        }
+    com.example.notifications.VizyonNotificationHelper.appendSelfReplyToNotification(
+      context = context,
+      channelId = com.example.notifications.VizyonNotificationHelper.CHANNEL_MESSAGES,
+      threadNotifId = initialActiveId,
+      notificationId = "n_reply_read_1",
+      senderId = "u_selin_reply",
+      senderName = "Selin Acar",
+      recipientId = "u_me",
+      targetType = "CHAT",
+      notifTypeRaw = NotificationType.MESSAGE.name,
+      replyBody = "Evet geldim",
+      delivered = true
+    )
+
+    val posted = org.robolectric.Shadows.shadowOf(nm).allNotifications
+    assertEquals(1, posted.size)
+    val updated = posted.first()
+    assertEquals(0, updated.number)
+    val subText = updated.extras.getCharSequence(android.app.Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+    assertTrue("Expected Okundu subtext, got '$subText'", subText.contains("Okundu", ignoreCase = true))
+    val actions = updated.actions?.toList().orEmpty()
+    assertTrue(actions.any { it.title.toString().contains("Yanıtla") })
+    assertTrue(actions.none { it.title.toString() == "Okundu İşaretle" })
+  }
+
+  @Test
+  fun chatSettingsModalSheet_displaysLiveWhatsAppPreviewFiveThemesAndGalleryButtonAcrossAppThemes() {
+    var selectedTheme: com.example.model.ChatBackgroundTheme? = null
+    val initialAppearance =
+      com.example.model.AppAppearanceConfig(
+        themeMode = com.example.model.AppThemeMode.LIGHT,
+        chatBackgroundTheme = com.example.model.ChatBackgroundTheme.STUDIO_DEFAULT
+      )
+
+    composeTestRule.setContent {
+      VizyonMusicTheme(appearance = initialAppearance) {
+        com.example.ui.components.ChatSettingsModalSheet(
+          peerName = "Deniz Aksoy",
+          appearance = initialAppearance,
+          onDismiss = {},
+          onSelectChatBackground = { selectedTheme = it },
+          onSelectChatBubbleStyle = {},
+          onPickChatWallpaper = {},
+          onResetChatWallpaper = {},
+          onReportUser = {},
+          onBlockUser = {},
+          onDeleteChatThread = {}
+        )
+      }
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(350L)
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_settings_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("chat_settings_live_preview").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("chat_bg_categories_row").assertIsDisplayed()
+
+    assertEquals(10, com.example.ui.components.STUDIO_CHAT_WALLPAPER_PRESETS.size)
+    com.example.ui.components.STUDIO_CHAT_WALLPAPER_PRESETS.forEach { bg ->
+      composeTestRule.onNodeWithTag("chat_bg_theme_${bg.name}").performScrollTo().assertIsDisplayed()
+    }
+
+    composeTestRule.onNodeWithTag("chat_bg_theme_TOPOGRAPHIC_MATTE").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(com.example.model.ChatBackgroundTheme.TOPOGRAPHIC_MATTE, selectedTheme)
+
+    composeTestRule.onNodeWithTag("chat_bg_categories_row").performScrollTo()
+    composeTestRule.onNodeWithTag("chat_bg_categories_row")
+      .performScrollToNode(hasTestTag("chat_bg_category_ARCHITECTURAL_ACOUSTIC"))
+    composeTestRule.onNodeWithTag("chat_bg_category_ARCHITECTURAL_ACOUSTIC").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_bg_theme_EMERALD_PULSE").performScrollTo().assertIsDisplayed()
+    assertEquals(0, composeTestRule.onAllNodesWithTag("chat_bg_theme_AURORA_WAVE").fetchSemanticsNodes().size)
+
+    composeTestRule.onNodeWithTag("chat_bg_categories_row").performScrollTo()
+    composeTestRule.onNodeWithTag("chat_bg_categories_row")
+      .performScrollToNode(hasTestTag("chat_bg_category_ALL"))
+    composeTestRule.onNodeWithTag("chat_bg_category_ALL").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_bg_theme_CLUB_STROBE").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(com.example.model.ChatBackgroundTheme.CLUB_STROBE, selectedTheme)
+
+    composeTestRule.onNodeWithTag("chat_pick_wallpaper_btn").performScrollTo().assertIsDisplayed()
+  }
+
+  @Test
+  fun directChatThreadSheet_rendersPendingSendingReceiptAndGuestDraftWarning() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val peer = PublicProfile(id = "u_peer_s", userId = "u_peer_s", displayName = "Ece Yılmaz", handle = "@ece")
+    val sendingMsg =
+      DirectChatMessage(
+        id = "msg_pending_1",
+        senderId = "u_me",
+        senderName = "Ben",
+        text = "Bu mesaj gönderiliyor",
+        createdAt = Timestamp(java.util.Date(50_000L))
+      )
+
+    val guestModeState = androidx.compose.runtime.mutableStateOf(false)
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        if (!guestModeState.value) {
+          DirectChatThreadSheet(
+            peer = peer,
+            currentUserId = "u_me",
+            isFollowerOrFollowing = true,
+            messagesState = UiState.Success(listOf(sendingMsg)),
+            pendingSendingMessageIds = setOf("msg_pending_1"),
+            currentTrack = null,
+            candidateTracks = emptyList(),
+            onDismiss = {},
+            onSendMessage = { _, _ -> },
+            onPlayTrack = {},
+            embeddedInWindow = true
+          )
+        } else {
+          DirectChatThreadSheet(
+            peer = peer,
+            currentUserId = null,
+            isFollowerOrFollowing = true,
+            messagesState = UiState.Success(
+              listOf(
+                DirectChatMessage(
+                  id = "msg_draft_1",
+                  senderId = "local",
+                  senderName = "Ben",
+                  text = "Çevrimdışı taslak",
+                  createdAt = Timestamp(java.util.Date(60_000L))
+                )
+              )
+            ),
+            currentTrack = null,
+            candidateTracks = emptyList(),
+            onDismiss = {},
+            onSendMessage = { _, _ -> },
+            onPlayTrack = {},
+            embeddedInWindow = true
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("msg_read_receipt_sending_msg_pending_1", useUnmergedTree = true).assertExists()
+
+    composeTestRule.runOnUiThread { guestModeState.value = true }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_guest_warning_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("msg_read_receipt_draft_msg_draft_1", useUnmergedTree = true).assertExists()
+
+    // Also verify VizyonChatHideHelper clock-skew tolerance and NotificationDispatchGuard dedup
+    com.example.util.VizyonChatHideHelper.hideChatThread(
+      context = context,
+      uid = "uid_self_skew",
+      peerId = "uid_peer_skew",
+      hideTimeMs = 100_000L,
+      lastKnownMessageTimestampMs = 80_000L
+    )
+    assertTrue(
+      com.example.util.VizyonChatHideHelper.isChatHidden(
+        context = context,
+        uid = "uid_self_skew",
+        peerId = "uid_peer_skew",
+        lastMessageTimestampMs = 80_000L,
+        lastSenderId = "uid_peer_skew"
+      )
+    )
+    // Peer responds with timestamp behind local hideTimeMs (within skew window) but newer than baseline
+    assertFalse(
+      com.example.util.VizyonChatHideHelper.isChatHidden(
+        context = context,
+        uid = "uid_self_skew",
+        peerId = "uid_peer_skew",
+        lastMessageTimestampMs = 95_000L,
+        lastSenderId = "uid_peer_skew"
+      )
+    )
+    assertFalse(
+      com.example.util.VizyonChatHideHelper.isMessageHidden(
+        context = context,
+        uid = "uid_self_skew",
+        messageId = "msg_skew_new",
+        peerId = "uid_peer_skew",
+        messageTimestampMs = 95_000L
+      )
+    )
+
+    com.example.notifications.NotificationDispatchGuard.recordContentDispatched(
+      context = context,
+      uidKey = "uid_self_skew",
+      senderKey = "uid_peer_skew",
+      typeName = NotificationType.MESSAGE.name,
+      messageBody = "Selam kanka!",
+      nowMs = 500_000L
+    )
+    assertTrue(
+      com.example.notifications.NotificationDispatchGuard.wasContentRecentlyDispatched(
+        context = context,
+        uidKey = "uid_self_skew",
+        senderKey = "uid_peer_skew",
+        typeName = NotificationType.MESSAGE.name,
+        messageBody = "Selam kanka!",
+        nowMs = 510_000L
+      )
+    )
+  }
+
+  @Test
+  fun directChatThreadSheet_showsInChatErrorBannerAndFailedRetryWithoutFakeSentReceipt() {
+    val peer = PublicProfile(id = "u_peer_err", userId = "u_peer_err", displayName = "Kerem Ak", handle = "@kerem")
+    val failedMsg =
+      DirectChatMessage(
+        id = "msg_failed_1",
+        senderId = "u_me",
+        senderName = "Ben",
+        text = "Akşam gönderilemeyen mesaj",
+        createdAt = Timestamp(java.util.Date(70_000L))
+      )
+    val pendingMsg =
+      DirectChatMessage(
+        id = "msg_pending_2",
+        senderId = "u_me",
+        senderName = "Ben",
+        text = "Sunucuya yazılan mesaj",
+        createdAt = Timestamp(java.util.Date(75_000L))
+      )
+
+    var bannerDismissCount = 0
+    val retriedMessageIds = mutableListOf<String>()
+    val bannerState = androidx.compose.runtime.mutableStateOf<String?>("Sunucu yoğunluğu nedeniyle mesaj gönderilemedi.")
+
+    composeTestRule.setContent {
+      VizyonMusicTheme {
+        DirectChatThreadSheet(
+          peer = peer,
+          currentUserId = "u_me",
+          isFollowerOrFollowing = true,
+          messagesState = UiState.Success(listOf(failedMsg, pendingMsg)),
+          pendingSendingMessageIds = setOf("msg_pending_2"),
+          failedMessageErrors = mapOf("msg_failed_1" to "Kota dolu"),
+          chatErrorBanner = bannerState.value,
+          onRetryFailedMessage = { id -> retriedMessageIds.add(id) },
+          onDismissChatErrorBanner = {
+            bannerDismissCount++
+            bannerState.value = null
+          },
+          currentTrack = null,
+          candidateTracks = emptyList(),
+          onDismiss = {},
+          onSendMessage = { _, _ -> },
+          onPlayTrack = {},
+          embeddedInWindow = true
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("chat_error_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("msg_read_receipt_failed_msg_failed_1", useUnmergedTree = true).assertExists()
+    assertEquals(0, composeTestRule.onAllNodesWithTag("msg_read_receipt_sent_msg_failed_1", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+    composeTestRule.onNodeWithTag("msg_read_receipt_sending_msg_pending_2", useUnmergedTree = true).assertExists()
+    assertEquals(0, composeTestRule.onAllNodesWithTag("msg_read_receipt_sent_msg_pending_2", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+    composeTestRule
+      .onNodeWithTag("retry_failed_msg_msg_failed_1", useUnmergedTree = true)
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(listOf("msg_failed_1"), retriedMessageIds)
+
+    composeTestRule
+      .onNodeWithTag("dismiss_chat_error_banner_btn")
+      .assertHeightIsAtLeast(48.dp)
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(1, bannerDismissCount)
+    assertEquals(0, composeTestRule.onAllNodesWithTag("chat_error_banner").fetchSemanticsNodes().size)
+  }
+
+  @Test
+  fun notificationDispatchGuard_isTokenAlreadySyncedSkipsRepeatAndInvalidatesOnChange() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val uid = "uid_token_dedup_test"
+    com.example.notifications.NotificationDispatchGuard.clearForUser(context, uid)
+
+    assertFalse(com.example.notifications.NotificationDispatchGuard.isTokenAlreadySynced(context, uid, "tok_abc", true))
+
+    com.example.notifications.NotificationDispatchGuard.markTokenSyncedForUser(context, uid, "tok_abc", true)
+    assertTrue(com.example.notifications.NotificationDispatchGuard.isTokenAlreadySynced(context, uid, "tok_abc", true))
+    assertFalse(com.example.notifications.NotificationDispatchGuard.isTokenAlreadySynced(context, uid, "tok_xyz", true))
+    assertFalse(com.example.notifications.NotificationDispatchGuard.isTokenAlreadySynced(context, uid, "tok_abc", false))
+
+    com.example.notifications.NotificationDispatchGuard.markTokenSyncedForUser(context, uid, "", false)
+    assertTrue(com.example.notifications.NotificationDispatchGuard.isTokenAlreadySynced(context, uid, "", false))
+    assertFalse(com.example.notifications.NotificationDispatchGuard.isTokenAlreadySynced(context, uid, "tok_abc", true))
   }
 }

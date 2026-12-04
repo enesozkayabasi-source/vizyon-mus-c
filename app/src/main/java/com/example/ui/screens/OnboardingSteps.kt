@@ -293,7 +293,7 @@ internal fun OnboardingStep1WelcomeAndRestore(
         ) {
           Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = secondary)
           Text(
-            text = "Google Bulut Yedeğin Bağlandı ✓",
+            text = "Google Hesabın Bağlandı • Stüdyona Aktarılıyor...",
             style = MaterialTheme.typography.labelLarge,
             color = secondary,
             fontWeight = FontWeight.Bold

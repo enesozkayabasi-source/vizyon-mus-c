@@ -186,16 +186,18 @@ object VizyonFcmTokenSync {
     context: Context,
     uid: String?,
     notificationsEnabled: Boolean,
-    fcmPushEnabled: Boolean
+    fcmPushEnabled: Boolean,
+    forceSync: Boolean = false
   ) {
-    syncCurrentUserTokenWithStatus(context, uid, notificationsEnabled, fcmPushEnabled)
+    syncCurrentUserTokenWithStatus(context, uid, notificationsEnabled, fcmPushEnabled, forceSync)
   }
 
   suspend fun syncCurrentUserTokenWithStatus(
     context: Context,
     uid: String?,
     notificationsEnabled: Boolean,
-    fcmPushEnabled: Boolean
+    fcmPushEnabled: Boolean,
+    forceSync: Boolean = false
   ): Boolean {
     val appCtx = context.applicationContext
     NotificationDispatchGuard.setNotificationsEnabled(appCtx, notificationsEnabled)
@@ -204,7 +206,15 @@ object VizyonFcmTokenSync {
     NotificationDispatchGuard.setLastActiveUserId(appCtx, uid)
     val enabled = notificationsEnabled && fcmPushEnabled
     if (!enabled) {
-      return persistTokenToFirestore(appCtx, uid, token = "", pushEnabled = false)
+      return persistTokenToFirestore(appCtx, uid, token = "", pushEnabled = false, forceSync = forceSync)
+    }
+    if (!forceSync) {
+      val cachedToken = NotificationDispatchGuard.getCachedFcmToken(appCtx)
+      if (cachedToken.isNotBlank() &&
+        NotificationDispatchGuard.isTokenAlreadySynced(appCtx, uid, cachedToken, pushEnabled = true)
+      ) {
+        return true
+      }
     }
     var retrievedToken: String? = null
     var lastRetrieveErr: Throwable? = null
@@ -230,7 +240,7 @@ object VizyonFcmTokenSync {
         ?: NotificationDispatchGuard.getCachedFcmToken(appCtx).orEmpty()
     if (token.isNotBlank()) {
       NotificationDispatchGuard.cacheFcmToken(appCtx, token)
-      return persistTokenToFirestore(appCtx, uid, token = token, pushEnabled = true)
+      return persistTokenToFirestore(appCtx, uid, token = token, pushEnabled = true, forceSync = forceSync)
     }
     lastSyncError = lastRetrieveErr?.localizedMessage ?: "FCM cihaz token'ı alınamadı."
     return false
@@ -239,7 +249,7 @@ object VizyonFcmTokenSync {
   suspend fun clearTokenOnSignOutOrDelete(context: Context, uid: String?) {
     if (uid.isNullOrBlank()) return
     val appCtx = context.applicationContext
-    persistTokenToFirestore(appCtx, uid, token = "", pushEnabled = false)
+    persistTokenToFirestore(appCtx, uid, token = "", pushEnabled = false, forceSync = true)
     NotificationDispatchGuard.markTokenSyncedForUser(appCtx, uid, "", false)
     NotificationDispatchGuard.setLastActiveUserId(appCtx, null)
   }
@@ -266,11 +276,16 @@ object VizyonFcmTokenSync {
     context: Context,
     uid: String,
     token: String,
-    pushEnabled: Boolean
+    pushEnabled: Boolean,
+    forceSync: Boolean = false
   ): Boolean {
     val appCtx = context.applicationContext
     if (token.isNotBlank()) {
       NotificationDispatchGuard.cacheFcmToken(appCtx, token)
+    }
+    if (!forceSync && NotificationDispatchGuard.isTokenAlreadySynced(appCtx, uid, token, pushEnabled)) {
+      lastSyncError = null
+      return true
     }
     val currentAuthUid = resolveAuthenticatedUidForWrite(uid)
     if (currentAuthUid != uid) {

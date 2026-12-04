@@ -10,11 +10,14 @@ const {
   sanitizeNotificationBody,
   createWorkerTelemetry,
   processNotificationSnapshot,
+  createThrottledWakeHandler,
+  clearUserTokenCache,
   startHttpServer
 } = require("./index");
 
 function createFakeFirestore(initialDocs) {
   const store = new Map(Object.entries(initialDocs));
+  const readCounts = new Map();
 
   function makeDocRef(docPath) {
     const parts = docPath.split("/");
@@ -25,6 +28,7 @@ function createFakeFirestore(initialDocs) {
         parent: parts.length >= 4 ? { id: parts[parts.length - 3] } : null
       },
       async get() {
+        readCounts.set(docPath, (readCounts.get(docPath) || 0) + 1);
         const data = store.get(docPath);
         return {
           exists: data !== undefined,
@@ -51,6 +55,7 @@ function createFakeFirestore(initialDocs) {
 
   return {
     store,
+    readCounts,
     makeDocRef,
     collection(name) {
       return {
@@ -237,6 +242,45 @@ test("processNotificationSnapshot cleans up stale FCM token cleanly", async () =
   assert.equal(notifDoc.fcmError, "messaging/registration-token-not-registered");
 });
 
+test("processNotificationSnapshot keeps sent=false when recipient fcmToken is missing and delivers once synced", async () => {
+  const notifPath = "users/u_no_tok/notifications/notif_wait_tok_1";
+  const db = createFakeFirestore({
+    "users/u_no_tok": {
+      fcmToken: "",
+      fcmPushEnabled: true
+    },
+    [notifPath]: {
+      recipientId: "u_no_tok",
+      senderId: "u_sender_3",
+      senderName: "Buse",
+      type: "MESSAGE",
+      message: "Token gelince düş",
+      read: false,
+      sent: false
+    }
+  });
+
+  const sentPayloads = [];
+  const messaging = {
+    async send(payload) {
+      sentPayloads.push(payload);
+      return "projects/gen-lang-client-0103909720/messages/msg_recovered_1";
+    }
+  };
+
+  const snap1 = await db.makeDocRef(notifPath).get();
+  await processNotificationSnapshot(db, messaging, snap1);
+  assert.equal(sentPayloads.length, 0);
+  assert.equal(db.store.get(notifPath).sent, false);
+  assert.equal(db.store.get(notifPath).fcmError, "missing_fcm_token");
+
+  await db.makeDocRef("users/u_no_tok").update({ fcmToken: "recovered_tok_999" });
+  const snap2 = await db.makeDocRef(notifPath).get();
+  await processNotificationSnapshot(db, messaging, snap2);
+  assert.equal(sentPayloads.length, 1);
+  assert.equal(db.store.get(notifPath).sent, true);
+});
+
 test("cleanDisplayNameOnly and sanitizeNotificationBody strip handles cleanly", () => {
   assert.equal(cleanDisplayNameOnly("Can Demir (@can)"), "Can Demir");
   assert.equal(
@@ -306,6 +350,104 @@ test("HTTP server exposes /health, /wake sweep trigger, and Play Console legal p
     assert.equal(headRes.statusCode, 200);
     assert.equal(headRes.body, "");
     assert.equal(wakeCalls, 2);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("processNotificationSnapshot caps missing_fcm_token after MAX_MISSING_TOKEN_ATTEMPTS to prevent infinite reads", async () => {
+  clearUserTokenCache();
+  const notifPath = "users/u_never_tok/notifications/notif_dead_1";
+  const db = createFakeFirestore({
+    "users/u_never_tok": {
+      fcmToken: "",
+      fcmPushEnabled: true
+    },
+    [notifPath]: {
+      recipientId: "u_never_tok",
+      senderId: "u_sender_dead",
+      senderName: "Ali",
+      type: "MESSAGE",
+      message: "Mesaj",
+      read: false,
+      sent: false
+    }
+  });
+  const messaging = { async send() { throw new Error("should not send"); } };
+
+  const snap1 = await db.makeDocRef(notifPath).get();
+  await processNotificationSnapshot(db, messaging, snap1);
+  assert.equal(db.store.get(notifPath).sent, false);
+  assert.equal(db.store.get(notifPath).fcmAttempts, 1);
+
+  const snap2 = await db.makeDocRef(notifPath).get();
+  await processNotificationSnapshot(db, messaging, snap2);
+  assert.equal(db.store.get(notifPath).sent, true);
+  assert.equal(db.store.get(notifPath).fcmAttempts, 2);
+  assert.equal(db.store.get(notifPath).fcmError, "missing_fcm_token");
+});
+
+test("processNotificationSnapshot caches valid user tokens and clears cache on stale token error", async () => {
+  clearUserTokenCache();
+  const db = createFakeFirestore({
+    "users/u_cached_1": {
+      fcmToken: "tok_cached_valid",
+      fcmPushEnabled: true
+    },
+    "users/u_cached_1/notifications/n1": {
+      recipientId: "u_cached_1",
+      senderId: "u_s1",
+      senderName: "Ece",
+      type: "MESSAGE",
+      message: "Selam 1",
+      read: false,
+      sent: false
+    },
+    "users/u_cached_1/notifications/n2": {
+      recipientId: "u_cached_1",
+      senderId: "u_s1",
+      senderName: "Ece",
+      type: "MESSAGE",
+      message: "Selam 2",
+      read: false,
+      sent: false
+    }
+  });
+
+  const telemetry = createWorkerTelemetry("gen-lang-client-0103909720", "db_1");
+  const messaging = { async send() { return "msg_ok"; } };
+
+  await processNotificationSnapshot(db, messaging, await db.makeDocRef("users/u_cached_1/notifications/n1").get(), telemetry);
+  await processNotificationSnapshot(db, messaging, await db.makeDocRef("users/u_cached_1/notifications/n2").get(), telemetry);
+
+  assert.equal(db.readCounts.get("users/u_cached_1"), 1);
+  assert.equal(telemetry.stats.userCacheMisses, 1);
+  assert.equal(telemetry.stats.userCacheHits, 1);
+});
+
+test("createThrottledWakeHandler enforces sweep cooldown and /health stays healthy with legacy disabled", async () => {
+  let sweeps = 0;
+  const wake = createThrottledWakeHandler(async () => {
+    sweeps += 1;
+    return 3;
+  }, 60000);
+
+  assert.equal(await wake(), 3);
+  assert.equal(await wake(), 0);
+  assert.equal(sweeps, 1);
+
+  const telemetry = createWorkerTelemetry("gen-lang-client-0103909720", "db_1");
+  telemetry.listeners.sentQuery = "listening";
+  const server = startHttpServer(telemetry, { port: 0 });
+  try {
+    if (!server.listening) {
+      await new Promise((resolve) => server.once("listening", resolve));
+    }
+    const res = await httpGet(server.address().port, "/health");
+    assert.equal(res.statusCode, 200);
+    const parsed = JSON.parse(res.body);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.listeners.legacyReadQuery, "disabled");
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

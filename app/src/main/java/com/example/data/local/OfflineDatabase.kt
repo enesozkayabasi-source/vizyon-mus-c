@@ -598,6 +598,9 @@ interface LocalLibraryDao {
   @Query("UPDATE local_notifications SET read = 1 WHERE read = 0")
   suspend fun markAllNotificationsRead()
 
+  @Query("UPDATE local_notifications SET read = 1 WHERE read = 0 AND (targetId = :peerId OR (:senderName != '' AND senderName = :senderName))")
+  suspend fun markNotificationsFromPeerRead(peerId: String, senderName: String)
+
   @Query("DELETE FROM local_notifications WHERE id = :id")
   suspend fun deleteNotificationById(id: String)
 

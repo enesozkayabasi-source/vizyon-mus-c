@@ -232,7 +232,8 @@ fun NotificationInboxSheet(
   onSendInlineReply: (suspend (UserNotification, String, List<String>) -> Result<Unit>)? = null,
   onDeleteNotification: (UserNotification) -> Unit = {},
   onClearAllNotifications: () -> Unit = {},
-  onPermissionResultMessage: (String) -> Unit
+  onPermissionResultMessage: (String) -> Unit,
+  onRetry: () -> Unit = {}
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -481,12 +482,22 @@ fun NotificationInboxSheet(
       when (notificationsState) {
         is UiState.Loading -> {
           Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().weight(1f)) {
-            Text("Bildirimler yükleniyor...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(28.dp))
+              Text("Bildirimler yükleniyor...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
           }
         }
         is UiState.Error -> {
           Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().weight(1f)) {
-            Text(notificationsState.message, color = MaterialTheme.colorScheme.error)
+            StudioRetryStatusCard(
+              message = notificationsState.message,
+              onRetry = onRetry,
+              testTagPrefix = "notifications_retry"
+            )
           }
         }
         is UiState.Success -> {
@@ -588,9 +599,11 @@ fun NotificationInboxSheet(
                   )
                 }
 
+                val uniqueSectionGroups =
+                  section.groups.distinctBy { "${section.bucket.name}_${it.groupKey}" }
                 items(
-                  items = section.groups,
-                  key = { it.groupKey },
+                  items = uniqueSectionGroups,
+                  key = { "${section.bucket.name}_${it.groupKey}" },
                   contentType = { "notification_card" }
                 ) { group ->
                   val latest = group.latest

@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -29,17 +31,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -60,9 +55,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.example.model.NotificationType
 import com.example.model.UserNotification
@@ -71,8 +69,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Floating top notification banner shown silently while the user is inside the app
- * (suppressed when already chatting with the sender). Supports quick "Okundu" and inline "Yanıtla".
+ * Slim single-row Dynamic Pill top notification banner shown silently while the user
+ * is inside the app. Expands smoothly only when the user opens inline reply.
  */
 @Composable
 fun InAppNotificationBubble(
@@ -92,10 +90,17 @@ fun InAppNotificationBubble(
 
   LaunchedEffect(notification?.id, isReplyExpanded) {
     if (notification != null && !isReplyExpanded) {
-      delay(4800L)
+      delay(4400L)
       currentOnDismiss()
     }
   }
+
+  val cornerRadius by animateDpAsState(
+    targetValue = if (isReplyExpanded) 24.dp else 999.dp,
+    animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
+    label = "notif_pill_corner"
+  )
+  val safeCorner = cornerRadius.coerceAtLeast(0.dp)
 
   Box(
     contentAlignment = Alignment.TopCenter,
@@ -103,7 +108,7 @@ fun InAppNotificationBubble(
       modifier
         .fillMaxWidth()
         .statusBarsPadding()
-        .padding(horizontal = 14.dp, vertical = 8.dp)
+        .padding(horizontal = 16.dp, vertical = 6.dp)
   ) {
     AnimatedVisibility(
       visible = notification != null,
@@ -118,15 +123,11 @@ fun InAppNotificationBubble(
         val nType = NotificationType.fromRaw(notif.type)
         val displayName = VizyonNotificationHelper.cleanDisplayNameOnly(notif.senderName)
         val cleanPreview = VizyonNotificationHelper.sanitizeNotificationMessage(notif)
-        val badgeIcon =
-          when (nType) {
-            NotificationType.LIKE, NotificationType.STORY_LIKE -> Icons.Rounded.Favorite
-            NotificationType.COMMENT -> Icons.Rounded.ChatBubble
-            NotificationType.REPOST -> Icons.Rounded.Repeat
-            NotificationType.FOLLOW, NotificationType.FOLLOW_REQUEST -> Icons.Rounded.PersonAdd
-            NotificationType.STORY -> Icons.Rounded.AutoAwesome
-            NotificationType.VOICE_MESSAGE -> Icons.Rounded.GraphicEq
-            NotificationType.MESSAGE, NotificationType.MESSAGE_REQUEST -> Icons.Rounded.ChatBubble
+        val previewLine =
+          if (notif.trackTitle.isNotBlank() && nType == NotificationType.MESSAGE) {
+            "♪ ${notif.trackTitle} • $cleanPreview"
+          } else {
+            cleanPreview.ifBlank { nType.label }
           }
         val badgeColor =
           when (nType) {
@@ -144,24 +145,24 @@ fun InAppNotificationBubble(
             (notif.targetType.equals("CHAT", ignoreCase = true) && notif.targetId.isNotBlank())
 
         Surface(
-          shape = RoundedCornerShape(26.dp),
-          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-          shadowElevation = 14.dp,
+          shape = RoundedCornerShape(safeCorner),
+          color = Color(0xEB0C1324),
+          shadowElevation = 12.dp,
           modifier =
             Modifier
-              .widthIn(max = 520.dp)
+              .widthIn(max = 460.dp)
               .fillMaxWidth()
-              .clip(RoundedCornerShape(26.dp))
+              .clip(RoundedCornerShape(safeCorner))
               .border(
-                width = 1.2.dp,
+                width = 1.dp,
                 brush =
                   Brush.horizontalGradient(
                     listOf(
-                      MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                      MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                      MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                      badgeColor.copy(alpha = 0.55f)
                     )
                   ),
-                shape = RoundedCornerShape(26.dp)
+                shape = RoundedCornerShape(safeCorner)
               )
               .pointerInput(notif.id) {
                 detectVerticalDragGestures { _, dragAmount ->
@@ -176,114 +177,71 @@ fun InAppNotificationBubble(
         ) {
           Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
+            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
           ) {
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-              modifier = Modifier.fillMaxWidth()
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp)
             ) {
               Box(contentAlignment = Alignment.BottomEnd) {
                 StudioAvatar(
                   photoUrlOrPath = notif.senderAvatarUrl,
                   contentDescription = displayName,
-                  size = 40.dp,
+                  size = 30.dp,
                   ringColor = badgeColor
                 )
                 Box(
-                  contentAlignment = Alignment.Center,
                   modifier =
                     Modifier
-                      .size(16.dp)
+                      .size(10.dp)
                       .clip(CircleShape)
                       .background(badgeColor)
-                      .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                ) {
-                  Icon(
-                    imageVector = badgeIcon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(10.dp)
-                  )
-                }
+                      .border(1.2.dp, Color(0xFF0C1324), CircleShape)
+                )
               }
 
               Column(
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
                 modifier = Modifier.weight(1f)
               ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                  Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                  )
-                  Surface(
-                    color = badgeColor.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(999.dp)
-                  ) {
-                    Text(
-                      text = nType.label,
-                      style = MaterialTheme.typography.labelSmall,
-                      color = badgeColor,
-                      fontWeight = FontWeight.Bold,
-                      modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                    )
-                  }
-                }
                 Text(
-                  text =
-                    if (notif.trackTitle.isNotBlank() && nType == NotificationType.MESSAGE) {
-                      "♪ ${notif.trackTitle} • $cleanPreview"
-                    } else {
-                      cleanPreview
-                    },
+                  text = displayName,
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = Color.White,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                  text = previewLine,
                   style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 2,
+                  color = Color(0xFFC8D6EC),
+                  maxLines = 1,
                   overflow = TextOverflow.Ellipsis
                 )
               }
 
               Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
               ) {
                 if (onSendInlineReply != null && canReply) {
                   Box(
                     contentAlignment = Alignment.Center,
                     modifier =
-                      Modifier.size(40.dp)
+                      Modifier.size(34.dp)
                         .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
                         .clickable { isReplyExpanded = !isReplyExpanded }
                         .testTag("in_app_notification_reply_btn")
                   ) {
-                    Box(
-                      contentAlignment = Alignment.Center,
-                      modifier =
-                        Modifier.size(width = 34.dp, height = 28.dp)
-                          .clip(RoundedCornerShape(999.dp))
-                          .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                          .border(
-                            width = 0.8.dp,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                            shape = RoundedCornerShape(999.dp)
-                          )
-                    ) {
-                      Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Reply,
-                        contentDescription = "Yanıtla",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(15.dp)
-                      )
-                    }
+                    Icon(
+                      imageVector = Icons.AutoMirrored.Rounded.Reply,
+                      contentDescription = "Yanıtla",
+                      tint = MaterialTheme.colorScheme.secondary,
+                      modifier = Modifier.size(15.dp)
+                    )
                   }
                 }
 
@@ -291,45 +249,37 @@ fun InAppNotificationBubble(
                   Box(
                     contentAlignment = Alignment.Center,
                     modifier =
-                      Modifier.size(40.dp)
+                      Modifier.size(34.dp)
                         .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
                         .clickable {
                           onMarkRead(notif)
                           onDismiss()
                         }
                         .testTag("in_app_notification_mark_read_btn")
                   ) {
-                    Box(
-                      contentAlignment = Alignment.Center,
-                      modifier =
-                        Modifier.size(width = 34.dp, height = 28.dp)
-                          .clip(RoundedCornerShape(999.dp))
-                          .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                          .border(
-                            width = 0.8.dp,
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f),
-                            shape = RoundedCornerShape(999.dp)
-                          )
-                    ) {
-                      Icon(
-                        imageVector = Icons.Rounded.DoneAll,
-                        contentDescription = "Okundu İşaretle",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(15.dp)
-                      )
-                    }
+                    Icon(
+                      imageVector = Icons.Rounded.DoneAll,
+                      contentDescription = "Okundu İşaretle",
+                      tint = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(15.dp)
+                    )
                   }
                 }
 
-                IconButton(
-                  onClick = onDismiss,
-                  modifier = Modifier.size(40.dp).testTag("in_app_notification_dismiss_btn")
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier =
+                    Modifier.size(34.dp)
+                      .clip(CircleShape)
+                      .clickable(onClick = onDismiss)
+                      .testTag("in_app_notification_dismiss_btn")
                 ) {
                   Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Baloncuğu kapat",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    tint = Color.White.copy(alpha = 0.7f),
+                    modifier = Modifier.size(16.dp)
                   )
                 }
               }
@@ -343,7 +293,7 @@ fun InAppNotificationBubble(
               Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, end = 4.dp)
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp, end = 4.dp)
               ) {
                 OutlinedTextField(
                   value = replyDraft,
@@ -351,19 +301,23 @@ fun InAppNotificationBubble(
                   placeholder = {
                     Text(
                       text = "$displayName kişisine yanıt yaz…",
+                      color = Color.White.copy(alpha = 0.65f),
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                       style = MaterialTheme.typography.bodySmall
                     )
                   },
+                  textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White),
                   singleLine = true,
                   shape = RoundedCornerShape(999.dp),
                   colors =
                     OutlinedTextFieldDefaults.colors(
+                      focusedTextColor = Color.White,
+                      unfocusedTextColor = Color.White,
                       focusedBorderColor = MaterialTheme.colorScheme.primary,
-                      unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                      focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                      unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                      unfocusedBorderColor = Color.White.copy(alpha = 0.28f),
+                      focusedContainerColor = Color(0xFF15203B),
+                      unfocusedContainerColor = Color(0xFF101930)
                     ),
                   keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                   keyboardActions =
@@ -404,7 +358,7 @@ fun InAppNotificationBubble(
                   shape = CircleShape,
                   color =
                     if (replyDraft.isNotBlank()) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.surfaceVariant,
+                    else Color.White.copy(alpha = 0.14f),
                   modifier = Modifier.size(48.dp).testTag("in_app_notification_reply_send_btn")
                 ) {
                   Box(contentAlignment = Alignment.Center) {
@@ -420,7 +374,7 @@ fun InAppNotificationBubble(
                         contentDescription = "Yanıtı gönder",
                         tint =
                           if (replyDraft.isNotBlank()) MaterialTheme.colorScheme.onPrimary
-                          else MaterialTheme.colorScheme.onSurfaceVariant,
+                          else Color.White.copy(alpha = 0.6f),
                         modifier = Modifier.size(19.dp)
                       )
                     }

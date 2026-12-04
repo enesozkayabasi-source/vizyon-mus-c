@@ -248,7 +248,12 @@ fun SocialStoriesStrip(
       }
     }
 
-    items(storyGroups, key = { "st_user_${it.userId}" }) { group ->
+    val uniqueStoryGroups =
+      storyGroups.distinctBy { it.userId.ifBlank { it.latestStory.id.ifBlank { it.hashCode().toString() } } }
+    items(
+      uniqueStoryGroups,
+      key = { "st_user_${it.userId.ifBlank { it.latestStory.id.ifBlank { it.hashCode().toString() } }}" }
+    ) { group ->
       val latestStory = group.latestStory
       val theme = StoryCardTheme.fromRaw(latestStory.cardTheme)
       val themeAccent = Color(theme.accentColorHex)
@@ -556,8 +561,9 @@ fun QuickSocialComposerCard(
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically()
       ) {
+        val uniqueTrackOptions = trackOptions.distinctBy { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(trackOptions, key = { it.trackId }) { track ->
+          items(uniqueTrackOptions, key = { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }) { track ->
             val isSelected = selectedTrack?.trackId == track.trackId
             StudioInteractiveChip(
               label = "${track.title} • ${track.artistName}",

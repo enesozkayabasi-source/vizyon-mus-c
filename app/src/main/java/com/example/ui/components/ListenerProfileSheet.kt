@@ -367,7 +367,14 @@ fun ListenerProfileSheet(
           }
         }
       } else {
-        items(recentPosts.take(6), key = { it.id }) { post ->
+        val uniqueRecentPosts =
+          recentPosts.distinctBy {
+            it.id.ifBlank { "${it.userId}_${it.trackId}_${it.createdAt?.seconds ?: 0L}" }
+          }.take(6)
+        items(
+          uniqueRecentPosts,
+          key = { it.id.ifBlank { "${it.userId}_${it.trackId}_${it.createdAt?.seconds ?: 0L}" } }
+        ) { post ->
           val isStatusOnly = post.trackId == "status_note"
           GlassStudioCard(
             cornerRadius = 18.dp,

@@ -62,7 +62,7 @@ This guide maps **Vizyon Music**'s exact runtime behavior, permissions, and Fire
 | `POST_NOTIFICATIONS` | Runtime (API 33+) | On user toggle or notification setup | Delivers follow, like, comment, story, DM, and request alerts |
 | `RECORD_AUDIO` | Runtime | Only when tapping mic in DM thread | Records <=30s AAC voice messages with preview before send |
 
-**Foreground Services & Architecture (v2.7.0 / `versionCode` 3):**
+**Foreground Services & Architecture (v2.9.1 / `versionCode` 6):**
 - **Zero persistent foreground services:** Vizyon Music does **not** use `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `RECEIVE_BOOT_COMPLETED`, or `WAKE_LOCK`. Live notifications run via Firestore snapshot listeners while the app is active and via event-driven high-priority Data-Only Firebase Cloud Messaging (`VizyonFirebaseMessagingService`) + explicit shade action receiver (`VizyonNotificationActionReceiver`) when backgrounded or closed.
 
 **Removed / Never Requested Permissions:**

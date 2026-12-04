@@ -1,7 +1,7 @@
 # Privacy Policy — Vizyon Music
 
-**Effective Date:** November 28, 2026  
-**Application ID:** `com.vizyon.music` (`2.7.0` / `versionCode` 3)
+**Effective Date:** December 4, 2026  
+**Application ID:** `com.vizyon.music` (`2.9.1` / `versionCode` 6)
 
 Vizyon Music ("we", "our", "the App") respects your privacy and is designed with data minimization, on-device storage options, and transparent user control.
 

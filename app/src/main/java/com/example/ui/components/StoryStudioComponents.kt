@@ -4,6 +4,15 @@ import android.graphics.drawable.ColorDrawable
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -32,7 +42,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.core.view.WindowCompat
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -40,22 +49,23 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Flag
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -63,7 +73,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.ui.unit.sp
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -77,26 +86,37 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.MusicStoryItem
@@ -106,6 +126,7 @@ import com.example.model.TrackSource
 import com.example.model.UserStoryGroup
 import com.example.model.formatRelativeTimeTr
 import com.example.ui.stories.StoryBitmapRenderer
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -277,8 +298,10 @@ fun StoryStudioSheet(
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold
           )
+          val uniqueTrackOptions =
+            trackOptions.distinctBy { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }
           LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(trackOptions, key = { it.trackId }) { tr ->
+            items(uniqueTrackOptions, key = { it.trackId.ifBlank { "${it.title}_${it.artistName}" } }) { tr ->
               StudioInteractiveChip(
                 label = "${tr.title} • ${tr.artistName}",
                 selected = selectedTrack.trackId == tr.trackId,
@@ -445,13 +468,15 @@ fun StoryViewerDialog(
   ) {
     val hostView = LocalView.current
     val dialogWindow = (hostView.parent as? DialogWindowProvider)?.window
-    SideEffect {
+    LaunchedEffect(dialogWindow, hostView) {
       dialogWindow?.let { w ->
         WindowCompat.setDecorFitsSystemWindows(w, false)
         w.setLayout(
           ViewGroup.LayoutParams.MATCH_PARENT,
           ViewGroup.LayoutParams.MATCH_PARENT
         )
+        @Suppress("DEPRECATION")
+        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         @Suppress("DEPRECATION")
@@ -514,7 +539,22 @@ private fun StoryViewerContent(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val density = LocalDensity.current
+  val focusManager = LocalFocusManager.current
   var isSharing by remember { mutableStateOf(false) }
+  var inViewerConfirmation by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(inViewerConfirmation) {
+    if (inViewerConfirmation != null) {
+      delay(2400L)
+      inViewerConfirmation = null
+    }
+  }
+
+  fun showStoryConfirmation(msg: String) {
+    inViewerConfirmation = msg
+    onNotifyMessage(msg)
+  }
 
   val effectiveGroups =
     remember(storyGroups, story) {
@@ -561,25 +601,59 @@ private fun StoryViewerContent(
     }
   }
 
+  val isImeOpen = WindowInsets.ime.getBottom(density) > 0
+  val currentGroup = effectiveGroups.getOrNull(pagerState.currentPage)
+  val ambientAccent =
+    remember(currentGroup?.stories?.firstOrNull()?.cardTheme) {
+      val rawTheme = currentGroup?.stories?.firstOrNull()?.cardTheme
+      Color(StoryCardTheme.fromRaw(rawTheme).accentColorHex)
+    }
+
   BoxWithConstraints(
     contentAlignment = Alignment.Center,
     modifier =
       Modifier.fillMaxSize()
-        .background(Color(0xF2040710))
+        .background(
+          Brush.verticalGradient(
+            colors = listOf(Color(0xFF040710), Color(0xFF070C1B), Color(0xFF03050C))
+          )
+        )
         .windowInsetsPadding(WindowInsets.safeDrawing)
-        .padding(horizontal = 14.dp, vertical = 12.dp)
+        .imePadding()
+        .padding(horizontal = 12.dp, vertical = 10.dp)
         .testTag("story_viewer_dialog")
   ) {
-    val fixedChromeHeight = 166.dp
+    // Ambient glow backdrop synced with active story's card theme
+    Box(
+      modifier =
+        Modifier.fillMaxSize()
+          .background(
+            Brush.radialGradient(
+              colors = listOf(
+                ambientAccent.copy(alpha = 0.22f),
+                ambientAccent.copy(alpha = 0.06f),
+                Color.Transparent
+              )
+            )
+          )
+    )
+
+    val fixedChromeHeight = if (isImeOpen) 138.dp else 188.dp
     val availableCardH =
-      minOf(maxHeight - fixedChromeHeight, maxHeight * 0.64f).coerceAtLeast(180.dp)
-    val cardMaxW = (maxWidth - 10.dp).coerceAtMost(332.dp)
-    val targetHeight = minOf(availableCardH, cardMaxW * (14f / 9f))
-    val targetWidth = (targetHeight * (9f / 14f)).coerceAtMost(cardMaxW)
+      minOf(maxHeight - fixedChromeHeight, maxHeight * (if (isImeOpen) 0.56f else 0.64f)).coerceAtLeast(156.dp)
+    val cardMaxW = (maxWidth - 8.dp).coerceIn(160.dp, 336.dp)
+    val computedHeight = minOf(availableCardH, cardMaxW * (14f / 9f)).coerceAtLeast(156.dp)
+    val animatedHeight by animateDpAsState(
+      targetValue = computedHeight,
+      animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+      label = "story_card_height"
+    )
+    val targetHeight = animatedHeight.coerceAtLeast(120.dp)
+    val targetWidth = (targetHeight * (9f / 14f)).coerceIn(120.dp, cardMaxW)
 
     HorizontalPager(
       state = pagerState,
-      key = { page -> effectiveGroups.getOrNull(page)?.userId ?: "story_page_$page" },
+      key = { page -> "${effectiveGroups.getOrNull(page)?.userId?.ifBlank { "u" } ?: "p"}_$page" },
       modifier = Modifier.fillMaxSize().testTag("story_viewer_pager")
     ) { page ->
       val group = effectiveGroups.getOrNull(page) ?: return@HorizontalPager
@@ -593,6 +667,7 @@ private fun StoryViewerContent(
       val isPageActive = pagerState.currentPage == page
       var progress by remember(group.userId, activeStory.id) { mutableFloatStateOf(0f) }
       var isHoldingPause by remember { mutableStateOf(false) }
+      var isReplyFocused by remember(activeStory.id) { mutableStateOf(false) }
       val haptic = LocalHapticFeedback.current
       var replyInput by remember(activeStory.id) { mutableStateOf("") }
       var isLikedLocally by remember(activeStory.id, likedStoryIds) {
@@ -609,46 +684,78 @@ private fun StoryViewerContent(
           activeStory.userId == "local" || isAuthor
         }
 
-      LaunchedEffect(isPageActive, activeStory.id, group.stories.size, isSharing, isHoldingPause, replyInput) {
-        if (!isPageActive) {
-          progress = 0f
-          return@LaunchedEffect
-        }
-        if (isSharing || isHoldingPause || replyInput.isNotBlank()) return@LaunchedEffect
+      val storyAccent = remember(activeStory.cardTheme) {
+        Color(StoryCardTheme.fromRaw(activeStory.cardTheme).accentColorHex)
+      }
+
+      val isTimerPaused =
+        !isPageActive ||
+          isSharing ||
+          isHoldingPause ||
+          isReplyFocused ||
+          isImeOpen ||
+          replyInput.isNotBlank() ||
+          pagerState.isScrollInProgress
+      val latestPaused by rememberUpdatedState(isTimerPaused)
+      val latestIsPageActive by rememberUpdatedState(isPageActive)
+      val latestSafeIndex by rememberUpdatedState(safeIndex)
+      val latestGroupLastIndex by rememberUpdatedState(group.stories.lastIndex)
+
+      LaunchedEffect(isPageActive, activeStory.id, group.userId) {
         progress = 0f
+        if (!isPageActive) return@LaunchedEffect
         val stepMs = 50L
         val stepFraction = stepMs.toFloat() / STORY_AUTO_ADVANCE_MS.toFloat()
-        while (progress < 1f && isPageActive && !isSharing && !isHoldingPause && replyInput.isBlank()) {
+        while (progress < 1f && latestIsPageActive) {
           delay(stepMs)
-          progress = (progress + stepFraction).coerceAtMost(1f)
+          if (!latestPaused) {
+            progress = (progress + stepFraction).coerceAtMost(1f)
+          }
         }
-        if (progress >= 1f && isPageActive && !isSharing && !isHoldingPause && replyInput.isBlank()) {
-          if (safeIndex < group.stories.lastIndex) {
-            storyIndex = safeIndex + 1
+        if (progress >= 1f && latestIsPageActive && !latestPaused) {
+          if (latestSafeIndex < latestGroupLastIndex) {
+            storyIndex = latestSafeIndex + 1
           } else if (page < effectiveGroups.lastIndex) {
             val nextTarget = (page + 1).coerceIn(0, (effectiveGroups.size - 1).coerceAtLeast(0))
-            runCatching { pagerState.animateScrollToPage(nextTarget) }
+            scope.launch {
+              runCatching { pagerState.animateScrollToPage(nextTarget) }
+            }
           } else {
             onDismiss()
           }
         }
       }
 
+      val pageOffset =
+        ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
+      val absOffset = abs(pageOffset)
+      val cubeScale = 1f - absOffset * 0.08f
+      val cubeAlpha = (1f - absOffset * 0.34f).coerceIn(0.45f, 1f)
+
       Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.fillMaxSize()
+        modifier =
+          Modifier.fillMaxSize()
+            .graphicsLayer {
+              cameraDistance = 16f * density.density
+              transformOrigin = TransformOrigin(if (pageOffset >= 0f) 1f else 0f, 0.5f)
+              rotationY = -38f * pageOffset
+              scaleX = cubeScale
+              scaleY = cubeScale
+              alpha = cubeAlpha
+            }
       ) {
         Column(
           horizontalAlignment = Alignment.CenterHorizontally,
           verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-          modifier = Modifier.widthIn(max = 390.dp).fillMaxWidth().wrapContentHeight()
+          modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth().wrapContentHeight()
         ) {
-          // Segmented Instagram-style multi-story progress bar
+          // Segmented Instagram-style multi-story progress bar with subtle glow
           Row(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier =
               Modifier.fillMaxWidth()
-                .padding(horizontal = 2.dp)
+                .padding(horizontal = 4.dp)
                 .testTag("story_viewer_progress_bars")
           ) {
             group.stories.forEachIndexed { idx, _ ->
@@ -661,151 +768,182 @@ private fun StoryViewerContent(
               Box(
                 modifier =
                   Modifier.weight(1f)
-                    .height(3.dp)
+                    .height(3.5.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.25f))
+                    .background(Color.White.copy(alpha = 0.22f))
               ) {
                 Box(
                   modifier =
                     Modifier.fillMaxHeight()
                       .fillMaxWidth(fill)
                       .clip(RoundedCornerShape(999.dp))
-                      .background(Color.White)
+                      .background(
+                        Brush.horizontalGradient(
+                          listOf(Color.White, storyAccent.copy(alpha = 0.92f))
+                        )
+                      )
                 )
               }
             }
           }
 
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+          // Frosted Glass Author Header Pill
+          Surface(
+            color = Color(0x6B0C1428),
+            shape = RoundedCornerShape(20.dp),
+            border =
+              BorderStroke(
+                width = 1.dp,
+                brush =
+                  Brush.horizontalGradient(
+                    listOf(Color.White.copy(alpha = 0.26f), storyAccent.copy(alpha = 0.35f))
+                  )
+              ),
             modifier = Modifier.fillMaxWidth()
           ) {
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-              modifier =
-                Modifier.weight(1f)
-                  .clip(RoundedCornerShape(14.dp))
-                  .clickable(
-                    enabled =
-                      !resolvedIsAuthor &&
-                        (onOpenAuthorProfileForStory != null || onOpenAuthorProfile != null)
-                  ) {
-                    onDismiss()
-                    if (onOpenAuthorProfileForStory != null) {
-                      onOpenAuthorProfileForStory(activeStory)
-                    } else {
-                      onOpenAuthorProfile?.invoke()
-                    }
-                  }
-                  .padding(vertical = 4.dp)
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-              StudioAvatar(
-                photoUrlOrPath = activeStory.userAvatarUrl,
-                contentDescription = activeStory.userName,
-                size = 42.dp
-              )
-              Column {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                  Text(
-                    text = activeStory.userName.ifBlank { "Vizyon Dinleyicisi" },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                  )
-                  if (group.stories.size > 1) {
-                    Text(
-                      text = "${safeIndex + 1}/${group.stories.size}",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = Color.White.copy(alpha = 0.78f),
-                      fontWeight = FontWeight.SemiBold
-                    )
-                  }
-                }
-                Text(
-                  text = formatRelativeTimeTr(activeStory.createdAt),
-                  style = MaterialTheme.typography.labelSmall,
-                  color = Color(0xFFBBD0F5),
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis
-                )
-              }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              if (resolvedIsAuthor) {
-                StudioCircleIconButton(
-                  icon = Icons.Rounded.DeleteOutline,
-                  contentDescription = "Hikayeyi sil",
-                  onClick = {
-                    val deletingId = activeStory.id
-                    val isLastStoryOverall = group.stories.size <= 1 && effectiveGroups.size <= 1
-                    onDeleteStory(deletingId)
-                    if (isLastStoryOverall) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier =
+                  Modifier.weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(
+                      enabled =
+                        !resolvedIsAuthor &&
+                          (onOpenAuthorProfileForStory != null || onOpenAuthorProfile != null)
+                    ) {
                       onDismiss()
-                    } else if (group.stories.size <= 1) {
-                      if (page >= effectiveGroups.lastIndex) {
-                        val prevTarget = (page - 1).coerceIn(0, (effectiveGroups.size - 1).coerceAtLeast(0))
-                        scope.launch { runCatching { pagerState.animateScrollToPage(prevTarget) } }
+                      if (onOpenAuthorProfileForStory != null) {
+                        onOpenAuthorProfileForStory(activeStory)
+                      } else {
+                        onOpenAuthorProfile?.invoke()
                       }
-                    } else if (safeIndex >= group.stories.lastIndex) {
-                      storyIndex = (safeIndex - 1).coerceAtLeast(0)
                     }
-                  },
-                  tint = MaterialTheme.colorScheme.error,
-                  size = 48.dp,
-                  modifier = Modifier.testTag("story_viewer_delete_btn")
+                    .padding(vertical = 2.dp)
+              ) {
+                StudioAvatar(
+                  photoUrlOrPath = activeStory.userAvatarUrl,
+                  contentDescription = activeStory.userName,
+                  size = 40.dp,
+                  ringColor = storyAccent
                 )
-              } else {
-                if (onReportAuthorForStory != null || onReportAuthor != null) {
-                  StudioCircleIconButton(
-                    icon = Icons.Rounded.Flag,
-                    contentDescription = "Kullanıcıyı şikayet et",
-                    onClick = {
-                      onDismiss()
-                      if (onReportAuthorForStory != null) {
-                        onReportAuthorForStory(activeStory)
-                      } else {
-                        onReportAuthor?.invoke()
+                Column {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                  ) {
+                    Text(
+                      text = activeStory.userName.ifBlank { "Vizyon Dinleyicisi" },
+                      style = MaterialTheme.typography.titleSmall,
+                      color = Color.White,
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (group.stories.size > 1) {
+                      Surface(
+                        color = storyAccent.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(999.dp)
+                      ) {
+                        Text(
+                          text = "${safeIndex + 1}/${group.stories.size}",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = Color.White,
+                          fontWeight = FontWeight.Bold,
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
                       }
-                    },
-                    tint = Color(0xFFFBBF24),
-                    size = 48.dp,
-                    modifier = Modifier.testTag("story_viewer_report_btn")
+                    }
+                  }
+                  Text(
+                    text =
+                      if (isTimerPaused && (isReplyFocused || isImeOpen || replyInput.isNotBlank())) {
+                        "${formatRelativeTimeTr(activeStory.createdAt)} • Yanıt için duraklatıldı"
+                      } else {
+                        formatRelativeTimeTr(activeStory.createdAt)
+                      },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFBBD0F5),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                   )
                 }
-                if (onBlockAuthorForStory != null || onBlockAuthor != null) {
+              }
+              Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (resolvedIsAuthor) {
                   StudioCircleIconButton(
-                    icon = Icons.Rounded.Block,
-                    contentDescription = "Kullanıcıyı engelle",
+                    icon = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Hikayeyi sil",
                     onClick = {
-                      onDismiss()
-                      if (onBlockAuthorForStory != null) {
-                        onBlockAuthorForStory(activeStory)
-                      } else {
-                        onBlockAuthor?.invoke()
+                      val deletingId = activeStory.id
+                      val isLastStoryOverall = group.stories.size <= 1 && effectiveGroups.size <= 1
+                      onDeleteStory(deletingId)
+                      if (isLastStoryOverall) {
+                        onDismiss()
+                      } else if (group.stories.size <= 1) {
+                        if (page >= effectiveGroups.lastIndex) {
+                          val prevTarget = (page - 1).coerceIn(0, (effectiveGroups.size - 1).coerceAtLeast(0))
+                          scope.launch { runCatching { pagerState.animateScrollToPage(prevTarget) } }
+                        }
+                      } else if (safeIndex >= group.stories.lastIndex) {
+                        storyIndex = (safeIndex - 1).coerceAtLeast(0)
                       }
                     },
                     tint = MaterialTheme.colorScheme.error,
                     size = 48.dp,
-                    modifier = Modifier.testTag("story_viewer_block_btn")
+                    modifier = Modifier.testTag("story_viewer_delete_btn")
                   )
+                } else {
+                  if (onReportAuthorForStory != null || onReportAuthor != null) {
+                    StudioCircleIconButton(
+                      icon = Icons.Rounded.Flag,
+                      contentDescription = "Kullanıcıyı şikayet et",
+                      onClick = {
+                        onDismiss()
+                        if (onReportAuthorForStory != null) {
+                          onReportAuthorForStory(activeStory)
+                        } else {
+                          onReportAuthor?.invoke()
+                        }
+                      },
+                      tint = Color(0xFFFBBF24),
+                      size = 48.dp,
+                      modifier = Modifier.testTag("story_viewer_report_btn")
+                    )
+                  }
+                  if (onBlockAuthorForStory != null || onBlockAuthor != null) {
+                    StudioCircleIconButton(
+                      icon = Icons.Rounded.Block,
+                      contentDescription = "Kullanıcıyı engelle",
+                      onClick = {
+                        onDismiss()
+                        if (onBlockAuthorForStory != null) {
+                          onBlockAuthorForStory(activeStory)
+                        } else {
+                          onBlockAuthor?.invoke()
+                        }
+                      },
+                      tint = MaterialTheme.colorScheme.error,
+                      size = 48.dp,
+                      modifier = Modifier.testTag("story_viewer_block_btn")
+                    )
+                  }
                 }
+                StudioCircleIconButton(
+                  icon = Icons.Rounded.Close,
+                  contentDescription = "Hikayeyi kapat",
+                  onClick = onDismiss,
+                  tint = Color.White,
+                  size = 48.dp,
+                  modifier = Modifier.testTag("close_story_viewer_btn")
+                )
               }
-              StudioCircleIconButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = "Hikayeyi kapat",
-                onClick = onDismiss,
-                tint = Color.White,
-                size = 48.dp,
-                modifier = Modifier.testTag("close_story_viewer_btn")
-              )
             }
           }
 
@@ -821,6 +959,7 @@ private fun StoryViewerContent(
                       isHoldingPause = false
                     },
                     onTap = { tapOffset ->
+                      focusManager.clearFocus()
                       val isLeftTap = tapOffset.x < size.width * 0.34f
                       if (isLeftTap) {
                         if (safeIndex > 0) {
@@ -853,8 +992,8 @@ private fun StoryViewerContent(
             )
           }
 
-          // Quick Reaction chips if not author
-          if (!resolvedIsAuthor && onReplyStory != null) {
+          // Quick Reaction chips if not author (compact glass pills)
+          if (!resolvedIsAuthor && onReplyStory != null && !isImeOpen) {
             Row(
               horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
               verticalAlignment = Alignment.CenterVertically,
@@ -863,15 +1002,15 @@ private fun StoryViewerContent(
               listOf("🔥", "❤️", "👏", "🎵", "😍", "😂").forEach { emoji ->
                 Surface(
                   shape = CircleShape,
-                  color = Color(0x990A1224),
-                  border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                  color = Color(0x880D162C),
+                  border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
                   modifier = Modifier
-                    .size(42.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .clickable {
                       haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                       onReplyStory(activeStory, emoji)
-                      onNotifyMessage("$emoji yanıtı gönderildi")
+                      showStoryConfirmation("$emoji yanıtı iletildi ✓")
                     }
                     .testTag("story_quick_reaction_$emoji")
                 ) {
@@ -883,69 +1022,90 @@ private fun StoryViewerContent(
             }
           }
 
+          // Frosted Glass Bottom Bar ("cam efektli alt bar")
           Surface(
-            color = Color(0xE60B1328),
-            shape = RoundedCornerShape(22.dp),
+            color = Color(0xA60B1328),
+            shape = RoundedCornerShape(24.dp),
+            border =
+              BorderStroke(
+                width = 1.dp,
+                brush =
+                  Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.34f), storyAccent.copy(alpha = 0.22f))
+                  )
+              ),
+            shadowElevation = 12.dp,
             modifier =
               Modifier.fillMaxWidth()
-                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))
                 .testTag("story_viewer_bottom_bar")
           ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
               Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
               ) {
                 if (!resolvedIsAuthor && onReplyStory != null) {
+                  fun submitReplyText() {
+                    val textToSend = replyInput.trim()
+                    if (textToSend.isNotBlank()) {
+                      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                      onReplyStory(activeStory, textToSend)
+                      replyInput = ""
+                      isHoldingPause = false
+                      isReplyFocused = false
+                      focusManager.clearFocus()
+                      showStoryConfirmation("İletildi: \"$textToSend\"")
+                    }
+                  }
+
                   OutlinedTextField(
                     value = replyInput,
-                    onValueChange = {
-                      replyInput = it
-                      isHoldingPause = it.isNotBlank()
-                    },
+                    onValueChange = { replyInput = it.take(300) },
                     placeholder = {
                       Text(
-                        text = "Hikayeye yanıt gönder...",
-                        color = Color.White.copy(alpha = 0.6f),
-                        style = MaterialTheme.typography.bodySmall
+                        text = "Hikayeye yanıt yaz...",
+                        color = Color.White.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                       )
                     },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
                     singleLine = true,
                     shape = RoundedCornerShape(20.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitReplyText() }),
                     colors = OutlinedTextFieldDefaults.colors(
                       focusedTextColor = Color.White,
                       unfocusedTextColor = Color.White,
-                      focusedBorderColor = MaterialTheme.colorScheme.primary,
+                      cursorColor = storyAccent,
+                      focusedBorderColor = storyAccent,
                       unfocusedBorderColor = Color.White.copy(alpha = 0.35f),
-                      focusedContainerColor = Color(0x33FFFFFF),
-                      unfocusedContainerColor = Color(0x1AFFFFFF)
+                      focusedContainerColor = Color(0x99121C36),
+                      unfocusedContainerColor = Color(0x66101830)
                     ),
                     trailingIcon = {
                       if (replyInput.isNotBlank()) {
                         IconButton(
-                          onClick = {
-                            val textToSend = replyInput.trim()
-                            if (textToSend.isNotBlank()) {
-                              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                              onReplyStory(activeStory, textToSend)
-                              replyInput = ""
-                              isHoldingPause = false
-                              onNotifyMessage("Yanıtın gönderildi ✓")
-                            }
-                          },
-                          modifier = Modifier.size(36.dp).testTag("story_reply_send_btn")
+                          onClick = { submitReplyText() },
+                          modifier = Modifier.size(40.dp).testTag("story_reply_send_btn")
                         ) {
                           Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Send,
                             contentDescription = "Gönder",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+                            tint = storyAccent,
+                            modifier = Modifier.size(19.dp)
                           )
                         }
                       }
                     },
-                    modifier = Modifier.weight(1f).testTag("story_reply_input")
+                    modifier =
+                      Modifier.weight(1f)
+                        .onFocusChanged { focusState ->
+                          isReplyFocused = focusState.isFocused
+                        }
+                        .testTag("story_reply_input")
                   )
                 } else {
                   StudioGradientCtaButton(
@@ -960,27 +1120,38 @@ private fun StoryViewerContent(
                   )
                 }
 
-                // Heart Like Button with counter
+                // Heart Like Button with counter (48dp touch height)
                 Row(
                   verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.Center,
                   modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 48.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.12f))
+                    .background(
+                      if (isLikedLocally) Color(0x33FF2D55) else Color.White.copy(alpha = 0.14f)
+                    )
+                    .border(
+                      1.dp,
+                      if (isLikedLocally) Color(0x88FF2D55) else Color.White.copy(alpha = 0.22f),
+                      CircleShape
+                    )
                     .clickable {
                       val willLike = !isLikedLocally
                       isLikedLocally = willLike
                       likesCountDisplay = (likesCountDisplay + if (willLike) 1 else -1).coerceAtLeast(0L)
                       haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                       onLikeStory?.invoke(activeStory)
+                      if (willLike) showStoryConfirmation("Hikaye beğenildi ❤️")
                     }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
                     .testTag("story_viewer_like_btn")
                 ) {
                   Icon(
                     imageVector = if (isLikedLocally) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = if (isLikedLocally) "Beğeniyi kaldır" else "Hikayeyi beğen",
                     tint = if (isLikedLocally) Color(0xFFFF2D55) else Color.White,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                   )
                   if (likesCountDisplay > 0) {
                     Spacer(modifier = Modifier.width(4.dp))
@@ -993,6 +1164,19 @@ private fun StoryViewerContent(
                   }
                 }
 
+                if (!resolvedIsAuthor && (onMessageAuthorForStory != null || onMessageAuthor != null)) {
+                  StudioCircleIconButton(
+                    icon = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = "Mesaj Gönder",
+                    onClick = {
+                      onMessageAuthorForStory?.invoke(activeStory) ?: onMessageAuthor?.invoke()
+                    },
+                    size = 48.dp,
+                    tint = storyAccent,
+                    modifier = Modifier.testTag("story_viewer_dm_btn")
+                  )
+                }
+
                 if (!resolvedIsAuthor && onReplyStory != null) {
                   StudioCircleIconButton(
                     icon = Icons.Rounded.PlayArrow,
@@ -1001,7 +1185,7 @@ private fun StoryViewerContent(
                       onPlayTrack(activeStory.toMusicTrack())
                       onDismiss()
                     },
-                    size = 44.dp,
+                    size = 48.dp,
                     tint = Color.White,
                     modifier = Modifier.testTag("story_viewer_play_btn")
                   )
@@ -1018,20 +1202,57 @@ private fun StoryViewerContent(
                       if (uri != null) {
                         val launched = StoryBitmapRenderer.launchExternalStoryShareChooser(context, uri, activeStory)
                         if (!launched) {
-                          onNotifyMessage("Paylaşım penceresi açılamadı.")
+                          showStoryConfirmation("Paylaşım penceresi açılamadı.")
                         }
                       } else {
-                        onNotifyMessage("Hikaye kartı görseli oluşturulamadı.")
+                        showStoryConfirmation("Hikaye kartı görseli oluşturulamadı.")
                       }
                     }
                   },
-                  size = 44.dp,
+                  size = 48.dp,
                   tint = Color.White,
                   modifier = Modifier.testTag("story_viewer_share_png_btn")
                 )
               }
             }
           }
+        }
+      }
+    }
+
+    // Floating in-viewer confirmation pill (visible inside Dialog above all story layers)
+    AnimatedVisibility(
+      visible = inViewerConfirmation != null,
+      enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+      exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+      modifier = Modifier.align(Alignment.TopCenter).padding(top = 64.dp)
+    ) {
+      Surface(
+        color = Color(0xEB0E1830),
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, ambientAccent.copy(alpha = 0.65f)),
+        shadowElevation = 10.dp,
+        modifier = Modifier.testTag("story_viewer_confirmation_pill")
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.CheckCircle,
+            contentDescription = null,
+            tint = ambientAccent,
+            modifier = Modifier.size(17.dp)
+          )
+          Text(
+            text = inViewerConfirmation.orEmpty(),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
         }
       }
     }

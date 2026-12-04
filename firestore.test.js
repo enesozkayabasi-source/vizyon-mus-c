@@ -53,6 +53,7 @@ test("Unauthenticated users are denied across all collections", async () => {
 test("User profile supports vault passcode backup, data-url avatar, and enforces strict owner isolation", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
   const ts = new Date(Date.now() - 2000);
 
   await assertSucceeds(
@@ -209,6 +210,7 @@ test("User profile supports vault passcode backup, data-url avatar, and enforces
 test("Public profiles, data-URL avatars, bi-directional following/followers, and safe reactions pass rules", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
   const ts = new Date(Date.now() - 3000);
 
   await assertSucceeds(
@@ -227,9 +229,10 @@ test("Public profiles, data-URL avatars, bi-directional following/followers, and
     })
   );
 
-  // Filtered discovery query succeeds; unfiltered query fails
+  // Filtered discovery query and unfiltered list query succeed for signed-in users
   await assertSucceeds(bobDb.collection("public_profiles").where("discoverable", "==", true).get());
-  await assertFails(bobDb.collection("public_profiles").get());
+  await assertSucceeds(bobDb.collection("public_profiles").get());
+  await assertFails(unauthDb.collection("public_profiles").get());
 
   // Bi-directional follow: Bob writes to bob/following/alice and alice/followers/bob and increments Alice followerCount +1
   await assertSucceeds(
@@ -302,7 +305,8 @@ test("Public profiles, data-URL avatars, bi-directional following/followers, and
   );
 
   await assertSucceeds(bobDb.collection("activity_feed").where("visibility", "==", "PUBLIC").get());
-  await assertFails(bobDb.collection("activity_feed").get());
+  await assertSucceeds(bobDb.collection("activity_feed").get());
+  await assertFails(unauthDb.collection("activity_feed").get());
 
   await assertSucceeds(
     bobDb.collection("activity_feed").doc("act_1").collection("likes").doc(BOB_UID).set({
@@ -511,7 +515,8 @@ test("PublicProfile recentTracks (max 5), /stories collection, and STORY deep-li
   );
 
   await assertSucceeds(bobDb.collection("stories").where("visibility", "==", "PUBLIC").get());
-  await assertFails(bobDb.collection("stories").get());
+  await assertSucceeds(bobDb.collection("stories").get());
+  await assertFails(unauthDb.collection("stories").get());
   await assertFails(bobDb.collection("stories").doc("story_1").delete());
   await assertSucceeds(aliceDb.collection("stories").doc("story_1").delete());
 });
@@ -1005,6 +1010,26 @@ test("Direct chat supports stickers, story replies, and per-user message reactio
     })
   );
 
+  // Bob reacts to a legacy message that omitted optional messageType field
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_legacy").set({
+      chatId,
+      participantIds: [ALICE_UID, BOB_UID],
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      senderHandle: "@alice",
+      text: "Eski mesaj",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_legacy").update({
+      reactions: { [BOB_UID]: "🔥" },
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
   // Non-participant Charlie cannot read, write, or react to messages
   await assertFails(
     charlieDb.collection("chats").doc(chatId).collection("messages").doc("msg_sticker").get()
@@ -1061,6 +1086,26 @@ test("Music stories support likes count updates and likes subcollection with str
     bobDb.collection("stories").doc(storyId).update({
       likesCount: 1,
       updatedAt: new Date(Date.now() - 4000),
+    })
+  );
+
+  // Bob sends STORY_LIKE notification to Alice
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_story_like_1").set({
+      recipientId: ALICE_UID,
+      senderId: BOB_UID,
+      senderName: "Bob",
+      senderHandle: "@bob",
+      type: "STORY_LIKE",
+      trackId: "track_101",
+      trackTitle: "Dudu",
+      targetType: "STORY",
+      targetId: storyId,
+      message: "Müzik hikayeni beğendi ❤️",
+      read: false,
+      sent: false,
+      createdAt: new Date(Date.now() - 3500),
+      updatedAt: new Date(Date.now() - 3500),
     })
   );
 

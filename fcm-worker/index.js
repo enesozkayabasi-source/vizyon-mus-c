@@ -28,8 +28,53 @@ const TRANSIENT_ERROR_CODES = new Set([
 ]);
 
 const MAX_SEND_RETRIES = 3;
+const MAX_MISSING_TOKEN_ATTEMPTS = 2;
 const RECONNECT_DELAY_MS = 5000;
+const QUOTA_RECONNECT_DELAY_MS = 60000;
+const USER_TOKEN_CACHE_TTL_MS = 5 * 60 * 1000;
+const WAKE_SWEEP_COOLDOWN_MS = 60000;
 const inFlightPaths = new Set();
+const userTokenCache = new Map();
+
+function clearUserTokenCache() {
+  userTokenCache.clear();
+}
+
+async function getRecipientPushState(db, recipientId, telemetry = null) {
+  const now = Date.now();
+  const cached = userTokenCache.get(recipientId);
+  if (cached && cached.expiresAt > now) {
+    if (telemetry && telemetry.stats) {
+      telemetry.stats.userCacheHits = (telemetry.stats.userCacheHits || 0) + 1;
+    }
+    return cached;
+  }
+
+  const userRef = db.collection("users").doc(recipientId);
+  const userSnap = await userRef.get();
+  if (telemetry && telemetry.stats) {
+    telemetry.stats.userCacheMisses = (telemetry.stats.userCacheMisses || 0) + 1;
+  }
+  if (!userSnap.exists) {
+    return { exists: false, fcmPushEnabled: false, fcmToken: "", userRef };
+  }
+  const user = userSnap.data() || {};
+  const fcmPushEnabled = user.fcmPushEnabled !== false;
+  const fcmToken = asCleanString(user.fcmToken, 512);
+  const entry = {
+    exists: true,
+    fcmPushEnabled,
+    fcmToken,
+    userRef,
+    expiresAt: now + USER_TOKEN_CACHE_TTL_MS
+  };
+  if (fcmPushEnabled && fcmToken) {
+    userTokenCache.set(recipientId, entry);
+  } else {
+    userTokenCache.delete(recipientId);
+  }
+  return entry;
+}
 
 function loadDotEnvIfPresent() {
   const envPath = path.join(__dirname, ".env");
@@ -230,13 +275,16 @@ function createWorkerTelemetry(projectId, databaseId) {
     credentialSource: "pending",
     listeners: {
       sentQuery: "initializing",
-      legacyReadQuery: "initializing"
+      legacyReadQuery: "disabled",
+      directMessagesQuery: "disabled"
     },
     stats: {
       sentCount: 0,
       skippedCount: 0,
       errorCount: 0,
       sweepCount: 0,
+      userCacheHits: 0,
+      userCacheMisses: 0,
       lastSentAt: null,
       lastWakeAt: null,
       lastSweepAt: null,
@@ -291,18 +339,17 @@ async function processNotificationSnapshot(db, messaging, docSnap, telemetry = n
   inFlightPaths.add(docPath);
 
   try {
-    const claim = await claimNotificationAtomically(db, notifRef);
-    if (!claim.shouldSend) {
-      if (telemetry && claim.reason !== "already_sent") {
+    const preData = (typeof docSnap.data === "function" ? docSnap.data() : null) || {};
+    if (preData.sent === true || preData.read === true) {
+      if (telemetry && preData.sent !== true) {
         telemetry.stats.skippedCount += 1;
       }
       return;
     }
 
-    const notif = claim.notif;
     const notificationId = asCleanString(docSnap.id, 128);
-    const recipientId = extractRecipientId(notifRef, notif);
-    const senderId = asCleanString(notif.senderId, 128);
+    const recipientId = extractRecipientId(notifRef, preData);
+    const senderId = asCleanString(preData.senderId, 128);
 
     if (!recipientId || !notificationId) {
       if (telemetry) telemetry.stats.skippedCount += 1;
@@ -313,29 +360,61 @@ async function processNotificationSnapshot(db, messaging, docSnap, telemetry = n
       return;
     }
 
-    const userRef = db.collection("users").doc(recipientId);
-    const userSnap = await userRef.get();
-    if (!userSnap.exists) {
-      console.warn(`[SKIP] Alici kullanici belgesi bulunamadi: recipientId=${recipientId}`);
+    const recipientState = await getRecipientPushState(db, recipientId, telemetry);
+    const userRef = recipientState.userRef;
+    const prevAttempts = Number.isFinite(Number(preData.fcmAttempts)) ? Number(preData.fcmAttempts) : 0;
+
+    if (!recipientState.exists) {
+      const nextAttempts = prevAttempts + 1;
+      const exhaust = nextAttempts >= MAX_MISSING_TOKEN_ATTEMPTS;
+      console.warn(
+        `[SKIP] Alici kullanici belgesi bulunamadi: recipientId=${recipientId} attempt=${nextAttempts}`
+      );
       if (telemetry) telemetry.stats.skippedCount += 1;
-      await notifRef.update({ fcmError: "recipient_not_found" });
+      await notifRef
+        .update({
+          fcmAttempts: nextAttempts,
+          fcmError: "recipient_not_found",
+          ...(exhaust ? { sent: true } : {})
+        })
+        .catch(() => {});
       return;
     }
 
-    const user = userSnap.data() || {};
-    if (user.fcmPushEnabled === false) {
+    if (!recipientState.fcmPushEnabled) {
       console.log(`[SKIP] Push kapatilmis: recipientId=${recipientId}`);
       if (telemetry) telemetry.stats.skippedCount += 1;
+      await notifRef.update({ sent: true, fcmError: "push_disabled" }).catch(() => {});
       return;
     }
 
-    const fcmToken = asCleanString(user.fcmToken, 512);
+    const fcmToken = recipientState.fcmToken;
     if (!fcmToken) {
-      console.log(`[SKIP] Alici FCM token bos: recipientId=${recipientId}`);
+      const nextAttempts = prevAttempts + 1;
+      const exhaust = nextAttempts >= MAX_MISSING_TOKEN_ATTEMPTS;
+      console.log(
+        `[SKIP] Alici FCM token bos (attempt=${nextAttempts}/${MAX_MISSING_TOKEN_ATTEMPTS}): recipientId=${recipientId}`
+      );
       if (telemetry) telemetry.stats.skippedCount += 1;
-      await notifRef.update({ fcmError: "missing_fcm_token" });
+      await notifRef
+        .update({
+          fcmAttempts: nextAttempts,
+          fcmError: "missing_fcm_token",
+          ...(exhaust ? { sent: true } : {})
+        })
+        .catch(() => {});
       return;
     }
+
+    const claim = await claimNotificationAtomically(db, notifRef);
+    if (!claim.shouldSend) {
+      if (telemetry && claim.reason !== "already_sent") {
+        telemetry.stats.skippedCount += 1;
+      }
+      return;
+    }
+
+    const notif = claim.notif;
 
     const type = (asCleanString(notif.type, 40) || "MESSAGE").toUpperCase();
     const trackId = asCleanString(notif.trackId, 128);
@@ -397,6 +476,7 @@ async function processNotificationSnapshot(db, messaging, docSnap, telemetry = n
       await notifRef.update({ fcmError: code }).catch(() => {});
 
       if (STALE_TOKEN_ERROR_CODES.has(code)) {
+        userTokenCache.delete(recipientId);
         const latestUserSnap = await userRef.get();
         const latestToken = latestUserSnap.exists
           ? asCleanString((latestUserSnap.data() || {}).fcmToken, 512)
@@ -417,6 +497,135 @@ async function processNotificationSnapshot(db, messaging, docSnap, telemetry = n
       telemetry.stats.lastError = err.message || String(err);
     }
     console.error(`[ERROR] Belge islenirken hata olustu (${docPath}):`, err);
+  } finally {
+    inFlightPaths.delete(docPath);
+  }
+}
+
+async function processDirectMessageSnapshot(db, messaging, docSnap, telemetry = null) {
+  const msgRef = docSnap.ref;
+  const docPath = msgRef.path;
+  if (inFlightPaths.has(docPath)) return;
+  inFlightPaths.add(docPath);
+
+  try {
+    const data = (typeof docSnap.data === "function" ? docSnap.data() : null) || {};
+    if (data.fcmSent === true || data.deletedForEveryone === true) {
+      return;
+    }
+
+    const senderId = asCleanString(data.senderId, 128);
+    const participants = Array.isArray(data.participantIds) ? data.participantIds : [];
+    const recipientId = asCleanString(
+      participants.find((p) => p && typeof p === "string" && p.trim() !== senderId) || "",
+      128
+    );
+    if (!recipientId || !senderId || recipientId === senderId) {
+      return;
+    }
+
+    const recipientState = await getRecipientPushState(db, recipientId, telemetry);
+    const userRef = recipientState.userRef;
+    if (!recipientState.exists || !recipientState.fcmPushEnabled) return;
+
+    const fcmToken = recipientState.fcmToken;
+    if (!fcmToken) return;
+
+    // Claim direct message atomically
+    const claimResult = await db.runTransaction(async (tx) => {
+      const freshSnap = await tx.get(msgRef);
+      if (!freshSnap.exists) return { shouldSend: false };
+      const freshData = freshSnap.data() || {};
+      if (freshData.fcmSent === true || freshData.deletedForEveryone === true) {
+        return { shouldSend: false };
+      }
+      tx.update(msgRef, {
+        fcmSent: true,
+        fcmSentAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      return { shouldSend: true, msg: freshData };
+    });
+
+    if (!claimResult.shouldSend) return;
+
+    const msg = claimResult.msg;
+    const msgTypeRaw = asCleanString(msg.messageType, 32).toUpperCase();
+    const type = msgTypeRaw === "VOICE" ? "VOICE_MESSAGE" : "MESSAGE";
+    const channelId = channelForNotificationType(type);
+    const displayName = cleanDisplayNameOnly(msg.senderName);
+    const trackTitle = asCleanString(msg.trackTitle, 160);
+    const rawText = asCleanString(msg.text, 240);
+    const bodyText = sanitizeNotificationBody({ message: rawText }, displayName, type, trackTitle);
+    const sentTimeMs = extractSentTimeMs(msg);
+    const messageId = asCleanString(docSnap.id, 128);
+    const notificationId = `chatmsg_${messageId}`;
+
+    const payload = {
+      token: fcmToken,
+      android: {
+        priority: "high",
+        ttl: 2419200000
+      },
+      data: {
+        notificationId,
+        recipientId,
+        senderId,
+        senderName: displayName,
+        senderHandle: asCleanString(msg.senderHandle, 30),
+        senderAvatarUrl: asHttpAvatarUrl(msg.senderAvatarUrl),
+        type,
+        channelId,
+        message: bodyText,
+        trackId: asCleanString(msg.trackId, 128),
+        trackTitle,
+        targetType: "CHAT",
+        targetId: senderId,
+        sentTimeMs
+      }
+    };
+
+    try {
+      const fcmMessageId = await sendWithRetry(messaging, payload);
+      await msgRef.update({
+        fcmMessageId,
+        fcmError: FieldValue.delete()
+      }).catch(() => {});
+      if (telemetry) {
+        telemetry.stats.sentCount += 1;
+        telemetry.stats.lastSentAt = new Date().toISOString();
+      }
+      console.log(
+        `[SENT:DIRECT_MSG] recipient=${recipientId} sender=${senderId} msgId=${fcmMessageId}`
+      );
+    } catch (err) {
+      const code = err && err.code ? String(err.code) : "unknown_error";
+      if (telemetry) {
+        telemetry.stats.errorCount += 1;
+        telemetry.stats.lastError = `${code}: ${err.message || err}`;
+      }
+      console.error(
+        `[ERROR:DIRECT_MSG] FCM gonderilemedi recipient=${recipientId} code=${code}:`,
+        err.message || err
+      );
+      await msgRef.update({ fcmError: code }).catch(() => {});
+      if (STALE_TOKEN_ERROR_CODES.has(code)) {
+        userTokenCache.delete(recipientId);
+        const latestUserSnap = await userRef.get();
+        const latestToken = latestUserSnap.exists
+          ? asCleanString((latestUserSnap.data() || {}).fcmToken, 512)
+          : "";
+        if (latestToken === fcmToken) {
+          await userRef.update({
+            fcmToken: "",
+            fcmPushEnabled: false,
+            updatedAt: FieldValue.serverTimestamp()
+          }).catch(() => {});
+        }
+      }
+    }
+  } catch (err) {
+    console.error(`[ERROR:DIRECT_MSG] Belge islenirken hata (${docPath}):`, err);
   } finally {
     inFlightPaths.delete(docPath);
   }
@@ -571,16 +780,18 @@ async function sweepPendingNotifications(db, messaging, telemetry, reason = "per
   };
 
   await runQuery(
-    db.collectionGroup("notifications").where("sent", "==", false).limit(100),
+    db.collectionGroup("notifications").where("sent", "==", false).limit(25),
     (data) => data.sent !== true,
     "sentQuery"
   );
 
-  await runQuery(
-    db.collectionGroup("notifications").where("read", "==", false).limit(100),
-    (data) => !Object.prototype.hasOwnProperty.call(data, "sent"),
-    "legacyReadQuery"
-  );
+  if (process.env.ENABLE_LEGACY_READ_LISTENER === "true") {
+    await runQuery(
+      db.collectionGroup("notifications").where("read", "==", false).limit(25),
+      (data) => !Object.prototype.hasOwnProperty.call(data, "sent"),
+      "legacyReadQuery"
+    );
+  }
 
   if (telemetry) {
     telemetry.stats.sweepCount += 1;
@@ -590,6 +801,27 @@ async function sweepPendingNotifications(db, messaging, telemetry, reason = "per
     console.log(`[SWEEP:${reason}] taranan bekleyen bildirim=${processed}`);
   }
   return processed;
+}
+
+function createThrottledWakeHandler(sweepFn, cooldownMs = WAKE_SWEEP_COOLDOWN_MS) {
+  let lastRunAt = 0;
+  let inFlightPromise = null;
+  return async () => {
+    const now = Date.now();
+    if (inFlightPromise) {
+      return inFlightPromise;
+    }
+    if (lastRunAt > 0 && now - lastRunAt < cooldownMs) {
+      return 0;
+    }
+    lastRunAt = now;
+    inFlightPromise = Promise.resolve()
+      .then(() => sweepFn())
+      .finally(() => {
+        inFlightPromise = null;
+      });
+    return inFlightPromise;
+  };
 }
 
 function startHttpServer(telemetry, options = {}) {
@@ -694,7 +926,8 @@ function attachManagedListener({
   db,
   messaging,
   telemetry,
-  isShuttingDown
+  isShuttingDown,
+  handler = processNotificationSnapshot
 }) {
   let unsubscribe = null;
   let reconnectTimer = null;
@@ -709,7 +942,7 @@ function attachManagedListener({
           if (change.type === "added" || change.type === "modified") {
             const docData = change.doc.data() || {};
             if (shouldProcessDoc(docData)) {
-              void processNotificationSnapshot(db, messaging, change.doc, telemetry);
+              void handler(db, messaging, change.doc, telemetry);
             }
           }
         }
@@ -724,7 +957,7 @@ function attachManagedListener({
             telemetry.indexUrls.push(url);
           }
           console.error(
-            `[INDEX GEREKLI:${name}] Firestore collectionGroup('notifications') indeksi eksik. ` +
+            `[INDEX GEREKLI:${name}] Firestore indeksi eksik. ` +
               (url ? `Tek tikla olustur: ${url}` : "`firebase deploy --only firestore:indexes` calistirin.")
           );
         }
@@ -733,7 +966,12 @@ function attachManagedListener({
           unsubscribe = null;
         }
         if (!isShuttingDown()) {
-          reconnectTimer = setTimeout(attach, RECONNECT_DELAY_MS);
+          const isQuotaError =
+            err && (err.code === 8 || /RESOURCE_EXHAUSTED|quota/i.test(err.message || ""));
+          reconnectTimer = setTimeout(
+            attach,
+            isQuotaError ? QUOTA_RECONNECT_DELAY_MS : RECONNECT_DELAY_MS
+          );
         }
       }
     );
@@ -753,6 +991,9 @@ function startWorker() {
   const { credential, source } = resolveCredential();
   telemetry.credentialSource = source;
 
+  const enableLegacyRead = process.env.ENABLE_LEGACY_READ_LISTENER === "true";
+  const enableDirectMsg = process.env.ENABLE_DIRECT_MESSAGE_LISTENER === "true";
+
   const app = initializeApp({
     credential,
     projectId: FIREBASE_PROJECT_ID
@@ -762,16 +1003,22 @@ function startWorker() {
   const messaging = getMessaging(app);
 
   console.log("==================================================");
-  console.log("Vizyon Muzik Harici FCM Worker Baslatildi (Data-Only High Priority)");
+  console.log("Vizyon Muzik Harici FCM Worker Baslatildi (Kota Korumali 7/24)");
   console.log(`Firebase Project : ${FIREBASE_PROJECT_ID}`);
   console.log(`Firestore DB     : ${FIRESTORE_DATABASE_ID}`);
   console.log(`Credential Source: ${source}`);
   console.log("Dinleyici 1      : collectionGroup('notifications').where('sent', '==', false)");
-  console.log("Dinleyici 2      : collectionGroup('notifications').where('read', '==', false) [eski APK]");
+  console.log(`Dinleyici 2      : legacyReadQuery (${enableLegacyRead ? "aktif" : "kota korumasi icin kapali"})`);
+  console.log(`Dinleyici 3      : directMessagesQuery (${enableDirectMsg ? "aktif" : "kota korumasi icin kapali"})`);
   console.log("==================================================");
 
+  const throttledWakeSweep = createThrottledWakeHandler(
+    () => sweepPendingNotifications(db, messaging, telemetry, "wake"),
+    WAKE_SWEEP_COOLDOWN_MS
+  );
+
   const httpServer = startHttpServer(telemetry, {
-    onWake: () => sweepPendingNotifications(db, messaging, telemetry, "wake")
+    onWake: throttledWakeSweep
   });
   let shuttingDown = false;
   const isShuttingDown = () => shuttingDown;
@@ -786,34 +1033,52 @@ function startWorker() {
     isShuttingDown
   });
 
-  // Backward compatibility for legacy APKs that write read: false without the 'sent' field
-  const stopLegacyReadListener = attachManagedListener({
-    name: "legacyReadQuery",
-    query: db.collectionGroup("notifications").where("read", "==", false),
-    shouldProcessDoc: (data) => !Object.prototype.hasOwnProperty.call(data, "sent"),
-    db,
-    messaging,
-    telemetry,
-    isShuttingDown
-  });
+  let stopLegacyReadListener = () => {};
+  if (enableLegacyRead) {
+    stopLegacyReadListener = attachManagedListener({
+      name: "legacyReadQuery",
+      query: db.collectionGroup("notifications").where("read", "==", false),
+      shouldProcessDoc: (data) => !Object.prototype.hasOwnProperty.call(data, "sent"),
+      db,
+      messaging,
+      telemetry,
+      isShuttingDown
+    });
+  } else {
+    telemetry.listeners.legacyReadQuery = "disabled";
+  }
+
+  let stopDirectMessagesListener = () => {};
+  if (enableDirectMsg) {
+    stopDirectMessagesListener = attachManagedListener({
+      name: "directMessagesQuery",
+      query: db.collectionGroup("messages").limit(50),
+      shouldProcessDoc: (data) => {
+        if (data.fcmSent === true || data.deletedForEveryone === true) return false;
+        const ts = extractSentTimeMs(data);
+        const now = Date.now();
+        if (ts && now - Number(ts) > 600000) return false;
+        return true;
+      },
+      db,
+      messaging,
+      telemetry,
+      isShuttingDown,
+      handler: processDirectMessageSnapshot
+    });
+  } else {
+    telemetry.listeners.directMessagesQuery = "disabled";
+  }
 
   void sweepPendingNotifications(db, messaging, telemetry, "startup");
-  const sweepTimer = setInterval(() => {
-    if (!shuttingDown) {
-      void sweepPendingNotifications(db, messaging, telemetry, "periodic");
-    }
-  }, 25000);
-  if (typeof sweepTimer.unref === "function") {
-    sweepTimer.unref();
-  }
 
   const shutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    clearInterval(sweepTimer);
     console.log(`\n[SHUTDOWN] ${signal} alindi, Firestore dinleyicileri ve HTTP sunucusu kapatiliyor...`);
     stopSentListener();
     stopLegacyReadListener();
+    stopDirectMessagesListener();
     httpServer.close(() => {
       process.exit(0);
     });
@@ -838,6 +1103,9 @@ module.exports = {
   createWorkerTelemetry,
   claimNotificationAtomically,
   processNotificationSnapshot,
+  processDirectMessageSnapshot,
   sweepPendingNotifications,
+  createThrottledWakeHandler,
+  clearUserTokenCache,
   startHttpServer
 };

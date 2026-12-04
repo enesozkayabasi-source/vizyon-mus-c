@@ -26,9 +26,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -37,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,9 +54,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -512,24 +517,36 @@ fun StudioAvatar(
   size: Dp = 44.dp,
   ringColor: Color = MaterialTheme.colorScheme.primary
 ) {
-  val dataUrlBitmap =
-    remember(photoUrlOrPath) {
-      if (photoUrlOrPath.startsWith("data:image/")) {
-        com.example.security.PasscodeSecurityHelper.decodeDataUrlBitmap(photoUrlOrPath)
-      } else null
+  if (photoUrlOrPath.startsWith("data:image/")) {
+    val cachedBitmap = remember(photoUrlOrPath) {
+      com.example.security.PasscodeSecurityHelper.getCachedDataUrlBitmap(photoUrlOrPath)
     }
-
-  if (dataUrlBitmap != null) {
-    androidx.compose.foundation.Image(
-      bitmap = dataUrlBitmap,
-      contentDescription = contentDescription,
-      contentScale = ContentScale.Crop,
-      modifier =
-        modifier
-          .size(size)
-          .clip(CircleShape)
-          .border(1.5.dp, ringColor.copy(alpha = 0.65f), CircleShape)
-    )
+    val dataUrlBitmap by produceState(initialValue = cachedBitmap, key1 = photoUrlOrPath) {
+      if (value == null) {
+        value = com.example.security.PasscodeSecurityHelper.decodeDataUrlBitmapAsync(photoUrlOrPath)
+      }
+    }
+    val avatarModifier =
+      modifier
+        .size(size)
+        .clip(CircleShape)
+        .border(1.5.dp, ringColor.copy(alpha = 0.65f), CircleShape)
+    val resolvedBitmap = dataUrlBitmap
+    if (resolvedBitmap != null) {
+      androidx.compose.foundation.Image(
+        bitmap = resolvedBitmap,
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = avatarModifier
+      )
+    } else {
+      androidx.compose.foundation.Image(
+        painter = painterResource(R.drawable.ic_vizyon_logo),
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = avatarModifier
+      )
+    }
     return
   }
 
@@ -600,6 +617,61 @@ fun StudioSectionHeader(
         text = subtitle,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
+      )
+    }
+  }
+}
+
+@Composable
+fun StudioRetryStatusCard(
+  message: String,
+  onRetry: () -> Unit,
+  modifier: Modifier = Modifier,
+  title: String = "Bağlantı gecikti",
+  retryLabel: String = "Tekrar Dene",
+  testTagPrefix: String = "social_retry"
+) {
+  GlassStudioCard(
+    cornerRadius = 18.dp,
+    modifier = modifier.fillMaxWidth().testTag("${testTagPrefix}_card")
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier.fillMaxWidth().padding(18.dp)
+    ) {
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+          Modifier.size(44.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.CloudOff,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.error,
+          modifier = Modifier.size(22.dp)
+        )
+      }
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface
+      )
+      Text(
+        text = message.ifBlank { "Sunucu yanıtı gecikti. Lütfen tekrar dene." },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center
+      )
+      StudioGlassButton(
+        text = retryLabel,
+        icon = Icons.Rounded.Refresh,
+        tintColor = MaterialTheme.colorScheme.primary,
+        onClick = onRetry,
+        modifier = Modifier.fillMaxWidth().testTag("${testTagPrefix}_btn")
       )
     }
   }

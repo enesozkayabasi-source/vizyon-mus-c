@@ -8,6 +8,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import com.example.R
 import com.example.data.firebase.VizyonFirestoreRepository
+import com.example.data.firebase.friendlyFirestoreErrorMessage
+import com.example.data.firebase.isFirestoreQuotaExceeded
+import com.example.data.local.VizyonDatabase
 import com.example.model.NotificationType
 import com.example.model.PublicProfile
 import com.example.model.sanitizeFirestoreId
@@ -17,6 +20,8 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,6 +31,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 /**
  * Handles inline "Yanıtla" (RemoteInput) and "Okundu İşaretle" actions directly from the
@@ -92,6 +98,22 @@ class VizyonNotificationActionReceiver : BroadcastReceiver() {
           val uid = currentUser?.uid?.takeIf { it.isNotBlank() } ?: recipientId
           if (uid.isBlank() || currentUser == null || auth == null) {
             if (action == VizyonNotificationHelper.ACTION_INLINE_REPLY && threadNotifId > 0) {
+              if (uid.isNotBlank() && senderId.isNotBlank() && replyText.isNotBlank()) {
+                val replyMsgId = sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
+                NotificationDispatchGuard.enqueuePendingNotificationReply(
+                  context = appCtx,
+                  reply =
+                    NotificationDispatchGuard.PendingNotificationReply(
+                      id = replyMsgId,
+                      recipientUid = uid,
+                      peerId = sanitizeFirestoreId(senderId),
+                      peerName = senderName,
+                      replyText = replyText,
+                      notificationId = notifId,
+                      createdAtMs = System.currentTimeMillis()
+                    )
+                )
+              }
               VizyonNotificationHelper.appendSelfReplyToNotification(
                 context = appCtx,
                 channelId = channelId,
@@ -102,7 +124,7 @@ class VizyonNotificationActionReceiver : BroadcastReceiver() {
                 recipientId = uid,
                 targetType = targetType,
                 notifTypeRaw = notifTypeRaw,
-                replyBody = "Yanıtlamak için uygulamayı açıp oturumunu doğrula",
+                replyBody = "Oturum doğrulanamadı • Yanıt sıraya alındı, uygulamayı açınca iletilecek",
                 delivered = false
               )
             }
@@ -115,9 +137,15 @@ class VizyonNotificationActionReceiver : BroadcastReceiver() {
 
           if (notifId.isNotBlank()) {
             runCatching { repo.markNotificationRead(uid, notifId) }
+            runCatching { VizyonDatabase.getInstance(appCtx).localLibraryDao().markNotificationRead(notifId) }
           }
           val safeSenderId = sanitizeFirestoreId(senderId)
           if (safeSenderId.isNotBlank() && safeSenderId != "vizyon_channel_probe") {
+            runCatching { repo.markNotificationsFromSenderRead(uid, safeSenderId) }
+            runCatching {
+              VizyonDatabase.getInstance(appCtx).localLibraryDao()
+                .markNotificationsFromPeerRead(safeSenderId, senderName)
+            }
             runCatching { repo.markDirectChatRead(uid, safeSenderId, System.currentTimeMillis()) }
           }
 
@@ -143,26 +171,66 @@ class VizyonNotificationActionReceiver : BroadcastReceiver() {
             if (safeSenderId.isBlank()) {
               return@withTimeoutOrNull
             }
-            val userSnap = runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
+            if (NotificationDispatchGuard.isSenderBlocked(appCtx, uid, safeSenderId)) {
+              if (threadNotifId > 0) {
+                VizyonNotificationHelper.appendSelfReplyToNotification(
+                  context = appCtx,
+                  channelId = channelId,
+                  threadNotifId = threadNotifId,
+                  notificationId = notifId,
+                  senderId = safeSenderId,
+                  senderName = senderName,
+                  recipientId = uid,
+                  targetType = targetType.ifBlank { "CHAT" },
+                  notifTypeRaw = notifTypeRaw,
+                  replyBody = "Engellenen kullanıcıya yanıt gönderilemez.",
+                  delivered = false
+                )
+              }
+              return@withTimeoutOrNull
+            }
+
+            // Read ONLY from local Firestore cache / SharedPreferences — zero server reads!
+            val cachedMe = NotificationDispatchGuard.getCachedUserIdentity(appCtx, uid)
+            val userCacheSnap =
+              runCatching { db.collection("users").document(uid).get(Source.CACHE).await() }.getOrNull()
             val myName =
-              userSnap?.getString("displayName")?.takeIf { it.isNotBlank() }
+              userCacheSnap?.getString("displayName")?.takeIf { it.isNotBlank() }
+                ?: cachedMe?.displayName?.takeIf { it.isNotBlank() }
                 ?: currentUser.displayName?.takeIf { it.isNotBlank() }
                 ?: "Vizyon Dinleyicisi"
-            val myHandle = userSnap?.getString("handle")?.takeIf { it.isNotBlank() } ?: "@vizyon"
-            val myAvatar = userSnap?.getString("photoUrl").orEmpty()
+            val myHandle =
+              userCacheSnap?.getString("handle")?.takeIf { it.isNotBlank() }
+                ?: cachedMe?.handle?.takeIf { it.isNotBlank() }
+                ?: "@vizyon"
+            val myAvatar =
+              userCacheSnap?.getString("photoUrl")?.takeIf { it.isNotBlank() }
+                ?: cachedMe?.avatarUrl.orEmpty()
 
-            val peerSnap =
-              runCatching { db.collection("public_profiles").document(safeSenderId).get().await() }.getOrNull()
+            val cachedPeer = NotificationDispatchGuard.getCachedPeerIdentity(appCtx, safeSenderId)
+            val peerCacheSnap =
+              runCatching {
+                db.collection("public_profiles").document(safeSenderId).get(Source.CACHE).await()
+              }.getOrNull()
             val peerProfile =
               PublicProfile(
                 id = safeSenderId,
                 userId = safeSenderId,
-                displayName = peerSnap?.getString("displayName")?.takeIf { it.isNotBlank() } ?: senderName,
-                handle = peerSnap?.getString("handle")?.takeIf { it.isNotBlank() } ?: "@vizyon",
-                photoUrl = peerSnap?.getString("photoUrl").orEmpty(),
-                chatPrivacy = peerSnap?.getString("chatPrivacy").orEmpty()
+                displayName =
+                  peerCacheSnap?.getString("displayName")?.takeIf { it.isNotBlank() }
+                    ?: cachedPeer?.displayName?.takeIf { it.isNotBlank() }
+                    ?: senderName,
+                handle =
+                  peerCacheSnap?.getString("handle")?.takeIf { it.isNotBlank() }
+                    ?: cachedPeer?.handle?.takeIf { it.isNotBlank() }
+                    ?: "@vizyon",
+                photoUrl =
+                  peerCacheSnap?.getString("photoUrl")?.takeIf { it.isNotBlank() }
+                    ?: cachedPeer?.avatarUrl.orEmpty(),
+                chatPrivacy = peerCacheSnap?.getString("chatPrivacy").orEmpty()
               )
 
+            val replyMsgId = sanitizeFirestoreId("msg_${UUID.randomUUID().toString().take(12)}")
             val sendRes =
               repo.sendDirectMessage(
                 senderId = uid,
@@ -170,7 +238,8 @@ class VizyonNotificationActionReceiver : BroadcastReceiver() {
                 senderHandle = myHandle,
                 senderAvatarUrl = myAvatar,
                 peer = peerProfile,
-                text = replyText
+                text = replyText,
+                messageId = replyMsgId
               )
 
             if (sendRes.isSuccess) {
@@ -203,7 +272,38 @@ class VizyonNotificationActionReceiver : BroadcastReceiver() {
                   delivered = true
                 )
               }
+              runCatching { repo.markNotificationsFromSenderRead(uid, safeSenderId) }
             } else if (threadNotifId > 0) {
+              val err = sendRes.exceptionOrNull()
+              val fsCode = (err as? FirebaseFirestoreException)?.code
+              val shouldQueue =
+                isFirestoreQuotaExceeded(err) ||
+                  fsCode == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                  fsCode == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+              if (shouldQueue) {
+                NotificationDispatchGuard.enqueuePendingNotificationReply(
+                  context = appCtx,
+                  reply =
+                    NotificationDispatchGuard.PendingNotificationReply(
+                      id = replyMsgId,
+                      recipientUid = uid,
+                      peerId = safeSenderId,
+                      peerName = peerProfile.displayName.ifBlank { senderName },
+                      replyText = replyText,
+                      notificationId = notifId,
+                      createdAtMs = System.currentTimeMillis()
+                    )
+                )
+              }
+              val statusNote =
+                when {
+                  isFirestoreQuotaExceeded(err) ->
+                    "Bulut kotası dolu • Yanıt sıraya alındı ($replyText)"
+                  shouldQueue ->
+                    "Bağlantı yok • Yanıt sıraya alındı ($replyText)"
+                  else ->
+                    "Gönderilemedi: ${friendlyFirestoreErrorMessage(err, "Yanıt iletilemedi.")}"
+                }
               VizyonNotificationHelper.appendSelfReplyToNotification(
                 context = appCtx,
                 channelId = channelId,
@@ -214,7 +314,7 @@ class VizyonNotificationActionReceiver : BroadcastReceiver() {
                 recipientId = uid,
                 targetType = targetType.ifBlank { "CHAT" },
                 notifTypeRaw = notifTypeRaw,
-                replyBody = "Gönderilemedi: ${sendRes.exceptionOrNull()?.localizedMessage ?: "hata"}",
+                replyBody = statusNote,
                 delivered = false
               )
             }

@@ -76,6 +76,7 @@ import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.AnimatedStageConcertBackdrop
 import com.example.ui.components.OnboardingStepMeta
 import com.example.ui.components.VinylEqualizerProgressHeader
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 @Composable
@@ -91,6 +92,7 @@ fun OnboardingScreen(
   initialChatPrivacy: ChatPrivacy = ChatPrivacy.PUBLIC,
   initialRequireFollowApproval: Boolean = false,
   initialBackgroundNotifServiceEnabled: Boolean = true,
+  onSkipOnboarding: () -> Unit = {},
   onPickPhoto: (Uri) -> Unit = {},
   onThemePreviewChange: (AppThemeMode) -> Unit,
   onAccentPreviewChange: (AccentPalette) -> Unit = {},
@@ -121,6 +123,17 @@ fun OnboardingScreen(
 
   var currentStep by remember { mutableIntStateOf(0) }
   val stepScrollState = rememberScrollState()
+  var autoSkipDispatched by remember { mutableStateOf(false) }
+
+  LaunchedEffect(isSignedInWithGoogle, currentStep) {
+    if (isSignedInWithGoogle && currentStep == 0 && !autoSkipDispatched) {
+      delay(350L)
+      if (!autoSkipDispatched) {
+        autoSkipDispatched = true
+        onSkipOnboarding()
+      }
+    }
+  }
   var displayName by remember(initialDisplayName) { mutableStateOf(initialDisplayName) }
   var handle by remember(initialDisplayName) {
     val autoHandle =
@@ -545,6 +558,15 @@ fun OnboardingScreen(
               Button(
                 onClick = {
                   when (currentStep) {
+                    0 -> {
+                      if (isSignedInWithGoogle) {
+                        if (!autoSkipDispatched) {
+                          autoSkipDispatched = true
+                          onSkipOnboarding()
+                        }
+                        return@Button
+                      }
+                    }
                     1 -> {
                       val cleanName = displayName.trim()
                       val cleanHandle = handle.trim()
@@ -593,7 +615,10 @@ fun OnboardingScreen(
                 modifier = Modifier.heightIn(min = 48.dp).testTag("onboarding_next_btn")
               ) {
                 Text(
-                  text = if (currentStep == 0) "Kuruluma Başla" else "Devam Et",
+                  text =
+                    if (currentStep == 0) {
+                      if (isSignedInWithGoogle) "Stüdyoma Geç" else "Kuruluma Başla"
+                    } else "Devam Et",
                   fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.width(6.dp))

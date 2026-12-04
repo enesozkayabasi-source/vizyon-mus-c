@@ -93,6 +93,7 @@ import com.example.ui.components.StoryViewerDialog
 import com.example.ui.components.StudioAvatar
 import com.example.ui.components.StudioCircleIconButton
 import com.example.ui.components.StudioGlassButton
+import com.example.ui.components.StudioRetryStatusCard
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.viewmodel.NotificationDeepLinkTarget
 
@@ -118,6 +119,7 @@ fun SocialFeedScreen(
   directChatsState: UiState<List<DirectChatThread>> = UiState.Success(emptyList()),
   likedActivityIds: Set<String>,
   unreadNotificationCount: Int,
+  unreadDirectChatsCount: Int = 0,
   pendingDeepLink: NotificationDeepLinkTarget? = null,
   onConsumeDeepLink: () -> Unit = {},
   onOpenNotifications: () -> Unit,
@@ -146,7 +148,8 @@ fun SocialFeedScreen(
   outgoingRequestKeys: Set<String> = emptySet(),
   onOpenRequests: () -> Unit = {},
   onBlockUser: (userId: String, displayName: String, handle: String, photoUrl: String) -> Unit = { _, _, _, _ -> },
-  onReportUser: (targetUserId: String, targetType: String, targetId: String, displayName: String) -> Unit = { _, _, _, _ -> }
+  onReportUser: (targetUserId: String, targetType: String, targetId: String, displayName: String) -> Unit = { _, _, _, _ -> },
+  onRetrySocialSync: () -> Unit = {}
 ) {
   var selectedTab by remember { mutableStateOf(SocialFeedTab.ALL) }
   var userSearchQuery by remember { mutableStateOf("") }
@@ -167,7 +170,10 @@ fun SocialFeedScreen(
 
   val allListeners =
     ((publicListenersState as? UiState.Success)?.data ?: emptyList())
-      .filter { it.userId != currentUserId }
+      .filter {
+        val uid = it.userId.ifBlank { it.id }
+        currentUserId.isNullOrBlank() || uid != currentUserId
+      }
 
   val allFeedItems = (activityFeedState as? UiState.Success)?.data ?: emptyList()
   val activeStories = (storiesState as? UiState.Success)?.data ?: emptyList()
@@ -197,7 +203,7 @@ fun SocialFeedScreen(
         }
       }
       is NotificationDeepLinkTarget.OpenListenerProfile -> {
-        val person = allListeners.firstOrNull { it.userId == target.userId }
+        val person = allListeners.firstOrNull { (it.userId.ifBlank { it.id }) == target.userId }
         if (person != null) {
           selectedListenerForSheet = person
           onConsumeDeepLink()
@@ -319,8 +325,8 @@ fun SocialFeedScreen(
                 contentDescription = "Sohbetler",
                 onClick = { selectedTab = SocialFeedTab.CHATS },
                 size = 48.dp,
-                highlighted = selectedTab == SocialFeedTab.CHATS,
-                badgeCount = chatsList.size,
+                highlighted = selectedTab == SocialFeedTab.CHATS || unreadDirectChatsCount > 0,
+                badgeCount = unreadDirectChatsCount,
                 modifier = Modifier.testTag("feed_messages_btn")
               )
               StudioCircleIconButton(
@@ -416,7 +422,8 @@ fun SocialFeedScreen(
               if (peerUid.isNotBlank()) {
                 onReportUser(peerUid, "USER", peerUid, peer.displayName)
               }
-            }
+            },
+            onRetry = onRetrySocialSync
           )
         }
       }
@@ -444,7 +451,11 @@ fun SocialFeedScreen(
           }
           is UiState.Error -> {
             item {
-              Text(publicListenersState.message, color = MaterialTheme.colorScheme.error)
+              StudioRetryStatusCard(
+                message = publicListenersState.message,
+                onRetry = onRetrySocialSync,
+                testTagPrefix = "listeners_retry"
+              )
             }
           }
           is UiState.Success -> {
@@ -459,9 +470,11 @@ fun SocialFeedScreen(
                 )
               }
             } else {
+              val uniqueListeners =
+                filteredListeners.distinctBy { it.userId.ifBlank { it.id }.ifBlank { it.hashCode().toString() } }
               items(
-                items = filteredListeners,
-                key = { "listener_${it.userId.ifBlank { it.id }}" },
+                items = uniqueListeners,
+                key = { "listener_${it.userId.ifBlank { it.id }.ifBlank { it.hashCode().toString() }}" },
                 contentType = { "listener_card" }
               ) { person ->
                 val rawPeerId = person.userId.ifBlank { person.id }
@@ -550,7 +563,11 @@ fun SocialFeedScreen(
         }
         is UiState.Error -> {
           item {
-            Text(activityFeedState.message, color = MaterialTheme.colorScheme.error)
+            StudioRetryStatusCard(
+              message = activityFeedState.message,
+              onRetry = onRetrySocialSync,
+              testTagPrefix = "feed_retry"
+            )
           }
         }
         is UiState.Success -> {
@@ -591,9 +608,13 @@ fun SocialFeedScreen(
               )
             }
           } else {
+            val uniqueFeedItems =
+              items.distinctBy { it.id.ifBlank { "${it.userId}_${it.trackId}_${it.createdAt?.seconds ?: 0L}" } }
             items(
-              items = items,
-              key = { "${selectedTab.name}_${it.id}" },
+              items = uniqueFeedItems,
+              key = {
+                "${selectedTab.name}_${it.id.ifBlank { "${it.userId}_${it.trackId}_${it.createdAt?.seconds ?: 0L}" }}"
+              },
               contentType = { "activity_post" }
             ) { event ->
               Box(
@@ -677,7 +698,8 @@ fun SocialFeedScreen(
         activeCommentsTarget = null
         onCloseComments()
       },
-      onSubmitComment = { text -> onSubmitComment(liveTarget, text) }
+      onSubmitComment = { text -> onSubmitComment(liveTarget, text) },
+      onRetry = onRetrySocialSync
     )
   }
 
@@ -705,7 +727,8 @@ fun SocialFeedScreen(
               photoUrl = liker.photoUrl
             )
         selectedListenerForSheet = matched
-      }
+      },
+      onRetry = onRetrySocialSync
     )
   }
 

@@ -7,12 +7,12 @@ Bu dosya, **Google Play Console** başvuru formlarında ve **ücretsiz (0 TL)** 
 ## 1. Uygulama Kimliği ve Sürüm Bilgileri (Otomatik Güncellendi)
 - **Uygulama Adı (`app_name`)**: `Vizyon Music`
 - **Paket Adı (`applicationId`)**: `com.vizyon.music`
-- **Sürüm Kodu (`versionCode`)**: `3`
-- **Sürüm Adı (`versionName`)**: `2.7.0`
+- **Sürüm Kodu (`versionCode`)**: `6`
+- **Sürüm Adı (`versionName`)**: `2.9.1`
 - **Min / Target SDK**: `24` / `36`
 - **Donanım Özelliği (`RECORD_AUDIO`)**: `required="false"` olarak işaretlendi; mikrofonsuz cihazlar da Play Store'da uygulamayı indirebilir.
-- **Auto Backup (`backup_rules.xml` & `data_extraction_rules.xml`)**: Cihaza özel bildirim geçmişi ve FCM token senkron bayrakları yedekten hariç tutuldu.
-- **Mağaza İçi Veri Güvenliği & Gizlilik Uyumu**: Uygulama içi `DataSafetyModalSheet`, `PRIVACY_POLICY.md` ve `DATA_SAFETY.md` `v2.7.0` sürümüyle güncellendi.
+- **Auto Backup (`backup_rules.xml` & `data_extraction_rules.xml`)**: Cihaza özel bildirim geçmişi, FCM token senkron bayrakları ve cihaz donanımına özgü performans tercihleri (`vizyon_perf_prefs.xml`) yedekten hariç tutuldu.
+- **Mağaza İçi Veri Güvenliği & Gizlilik Uyumu**: Uygulama içi `DataSafetyModalSheet`, `PRIVACY_POLICY.md` ve `DATA_SAFETY.md` `v2.9.1` (`versionCode` 6) sürümüyle güncellendi.
 
 ---
 
@@ -115,9 +115,21 @@ Play Console -> App content -> Data safety bölümünde seçilecek cevaplar:
 
 ---
 
-## 5. Yayın Öncesi AAB Alma Komutu
+## 5. Yayın Öncesi AAB Alma ve Play Store Test Kanalı Kontrol Listesi
 Bilgisayarında imzalı Play Store paketi (`.aab`) üretmek için:
 ```bash
 gradle :app:bundleRelease
 ```
-Çıktı dosyası: `app/build/outputs/bundle/release/app-release.aab` -> Google Play Console **Production** veya **Internal Testing** kanalına yükle.
+Çıktı dosyası: `app/build/outputs/bundle/release/app-release.aab` -> Google Play Console **Internal Testing** veya **Closed Testing** kanalına yükle.
+
+### Önerilen Sürüm Notları (`2.9.1 (6)` — tr-TR)
+```text
+• Yeni kullanıcı kayıtlarında anlık bulut profili ve keşfedilebilirlik aktivasyonu hızlandırıldı.
+• Doğrudan mesaj, şarkı paylaşımı ve mesaj istekleri tek seferde anlık teslim edilecek şekilde optimize edildi.
+• Bağlantı gecikmelerinde sonsuz yükleme ekranı yerine "Tekrar Dene" kurtarma kartları eklendi ve arayüz akıcılığı iyileştirildi.
+```
+
+### İnceleme Öncesi Son Kontrol
+1. **App Signing**: Play App Signing etkinse yalnızca yükleme anahtarın (`upload` alias) ile imzalanmış `.aab` yükle; kablo ile cihazına debug APK kurarken çakışma yaşamamak için eski debug kurulumunu kaldırıp temiz kurulum yap.
+2. **İzinler**: Yalnızca `INTERNET`, `ACCESS_NETWORK_STATE`, `POST_NOTIFICATIONS` (API 33+) ve `RECORD_AUDIO` (isteğe bağlı donanım) mevcuttur; ekstra izin beyanı gerekmez.
+3. **Veri Güvenliği & Uygulama Erişimi**: Test ekibi için geçerli bir Google test hesabı bilgisini *App access* bölümüne ekle ve *Data safety* formunu `DATA_SAFETY.md` ile uyumlu tut.
