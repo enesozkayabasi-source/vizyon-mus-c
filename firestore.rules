@@ -430,7 +430,8 @@ service cloud.firestore {
                          incoming().targetUserId == existing().targetUserId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'photoUrl', 'updatedAt']);
-        allow delete: if isOwner(userId) && isValidId(targetUserId);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(targetUserId) &&
+                         (isOwner(userId) || request.auth.uid == targetUserId);
       }
 
       match /followers/{followerId} {
@@ -549,7 +550,8 @@ service cloud.firestore {
                          incoming().type == existing().type &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
-        allow delete: if isOwner(userId) && isValidId(notificationId);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(notificationId) &&
+                         (isOwner(userId) || resource.data.senderId == request.auth.uid);
       }
 
       match /favorites/{trackId} {
@@ -653,7 +655,10 @@ service cloud.firestore {
                           ])) ||
                          ((incoming().followerCount == existing().followerCount + 1 ||
                            (existing().followerCount > 0 && incoming().followerCount == existing().followerCount - 1)) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt'])) ||
+                         ((incoming().followingCount == existing().get('followingCount', 0) + 1 ||
+                           (existing().get('followingCount', 0) > 0 && incoming().followingCount == existing().get('followingCount', 0) - 1)) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['followingCount', 'updatedAt']))
                        );
       allow delete: if isOwner(userId) && isValidId(userId);
     }
@@ -678,7 +683,8 @@ service cloud.firestore {
                          ((incoming().likesCount == existing().likesCount + 1 ||
                            (existing().likesCount > 0 && incoming().likesCount == existing().likesCount - 1)) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])) ||
-                         (incoming().commentsCount == existing().get('commentsCount', 0) + 1 &&
+                         ((incoming().commentsCount == existing().get('commentsCount', 0) + 1 ||
+                           (existing().get('commentsCount', 0) > 0 && incoming().commentsCount == existing().get('commentsCount', 0) - 1)) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])) ||
                          (incoming().repostsCount == existing().get('repostsCount', 0) + 1 &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['repostsCount', 'updatedAt']))
@@ -702,7 +708,9 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(activityId) && isValidId(commentId) &&
-                         existing().userId == request.auth.uid;
+                         (existing().userId == request.auth.uid ||
+                          (exists(/databases/$(database)/documents/activity_feed/$(activityId)) &&
+                           get(/databases/$(database)/documents/activity_feed/$(activityId)).data.userId == request.auth.uid));
       }
 
       match /likes/{likeUserId} {
@@ -715,7 +723,10 @@ service cloud.firestore {
                          incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'photoUrl', 'createdAt', 'updatedAt']) &&
                          isValidActivityLikeUser(incoming());
         allow update: if false;
-        allow delete: if isSignedIn() && isValidId(activityId) && isValidId(likeUserId) && request.auth.uid == likeUserId;
+        allow delete: if isSignedIn() && isValidId(activityId) && isValidId(likeUserId) &&
+                         (request.auth.uid == likeUserId ||
+                          (exists(/databases/$(database)/documents/activity_feed/$(activityId)) &&
+                           get(/databases/$(database)/documents/activity_feed/$(activityId)).data.userId == request.auth.uid));
       }
     }
 
@@ -774,7 +785,10 @@ service cloud.firestore {
                          incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'photoUrl', 'createdAt', 'updatedAt']) &&
                          isValidStoryLikeUser(incoming());
         allow update: if false;
-        allow delete: if isSignedIn() && isValidId(storyId) && isValidId(likeUserId) && request.auth.uid == likeUserId;
+        allow delete: if isSignedIn() && isValidId(storyId) && isValidId(likeUserId) &&
+                         (request.auth.uid == likeUserId ||
+                          (exists(/databases/$(database)/documents/stories/$(storyId)) &&
+                           get(/databases/$(database)/documents/stories/$(storyId)).data.userId == request.auth.uid));
       }
     }
 

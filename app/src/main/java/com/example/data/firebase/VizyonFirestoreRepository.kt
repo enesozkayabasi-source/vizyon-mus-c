@@ -49,6 +49,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -60,6 +61,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 class VizyonFirestoreRepository(
@@ -501,6 +503,45 @@ class VizyonFirestoreRepository(
     }
   }
 
+  private suspend fun deleteQueryInBatches(
+    query: Query,
+    batchSize: Int = 350
+  ) {
+    while (true) {
+      val snap = query.limit(batchSize.toLong()).get().await()
+      if (snap.isEmpty) break
+      val batch = db.batch()
+      snap.documents.forEach { batch.delete(it.reference) }
+      batch.commit().await()
+      if (snap.size() < batchSize) break
+    }
+  }
+
+  private suspend fun adjustPublicProfileCount(
+    targetUserId: String,
+    field: String,
+    delta: Long
+  ) {
+    val safeId = sanitizeFirestoreId(targetUserId)
+    if (safeId.isBlank() || delta == 0L) return
+    val ref = db.collection("public_profiles").document(safeId)
+    db.runTransaction { tx ->
+      val snap = tx.get(ref)
+      if (!snap.exists()) return@runTransaction
+      val cur = (snap.getLong(field) ?: 0L).coerceAtLeast(0L)
+      val next = (cur + delta).coerceAtLeast(0L)
+      if (next != cur) {
+        tx.update(
+          ref,
+          mapOf(
+            field to next,
+            "updatedAt" to FieldValue.serverTimestamp()
+          )
+        )
+      }
+    }.await()
+  }
+
   suspend fun deleteAllUserDataAndAccount(userId: String): Result<Unit> {
     val path = "users/$userId"
     return try {
@@ -509,56 +550,251 @@ class VizyonFirestoreRepository(
 
       val userDoc = db.collection("users").document(userId)
 
-      val playlistsSnap = userDoc.collection("playlists").get().await()
-      for (pl in playlistsSnap.documents) {
-        val tracksSnap = pl.reference.collection("tracks").get().await()
-        tracksSnap.documents.forEach { it.reference.delete().await() }
-        pl.reference.delete().await()
-      }
-
-      listOf(
-        "favorites",
-        "following",
-        "followers",
-        "followed_artists",
-        "downloads",
-        "notifications",
-        "blocked_users",
-        "follow_requests",
-        "message_requests",
-        "outgoing_requests"
-      ).forEach { col ->
-        val snap = userDoc.collection(col).get().await()
-        snap.documents.forEach { it.reference.delete().await() }
-      }
-
-      val activitiesSnap =
-        db.collection("activity_feed").whereEqualTo("userId", userId).get().await()
-      for (actDoc in activitiesSnap.documents) {
-        val cmtsSnap = actDoc.reference.collection("comments").get().await()
-        cmtsSnap.documents.forEach { it.reference.delete().await() }
-        runCatching {
-          val likesSnap = actDoc.reference.collection("likes").get().await()
-          likesSnap.documents.forEach { it.reference.delete().await() }
+      coroutineScope {
+        // Step 1: Immediately remove public profile so user is instantly invisible in search/feed/community
+        val deletePublicProfileJob = async {
+          runCatching { db.collection("public_profiles").document(userId).delete().await() }
         }
-        actDoc.reference.delete().await()
-      }
-      val storiesSnap =
-        db.collection("stories").whereEqualTo("userId", userId).get().await()
-      storiesSnap.documents.forEach { it.reference.delete().await() }
 
-      runCatching {
-        val chatsSnap = db.collection("chats").whereArrayContains("participantIds", userId).get().await()
-        chatsSnap.documents.forEach { chatDoc ->
-          val msgs = chatDoc.reference.collection("messages").whereArrayContains("participantIds", userId).get().await()
-          msgs.documents.forEach { it.reference.delete().await() }
-          chatDoc.reference.delete().await()
+        // Step 2: Fetch peer relations, outgoing requests, chats, activities, stories, playlists in parallel
+        val followingDeferred = async { runCatching { userDoc.collection("following").get().await() }.getOrNull() }
+        val followersDeferred = async { runCatching { userDoc.collection("followers").get().await() }.getOrNull() }
+        val outgoingDeferred = async { runCatching { userDoc.collection("outgoing_requests").get().await() }.getOrNull() }
+        val chatsDeferred = async {
+          runCatching {
+            db.collection("chats")
+              .whereArrayContains("participantIds", userId)
+              .limit(50)
+              .get()
+              .await()
+          }.getOrNull()
         }
+        val activitiesDeferred = async {
+          runCatching {
+            db.collection("activity_feed").whereEqualTo("userId", userId).get().await()
+          }.getOrNull()
+        }
+        val storiesDeferred = async {
+          runCatching {
+            db.collection("stories").whereEqualTo("userId", userId).get().await()
+          }.getOrNull()
+        }
+        val playlistsDeferred = async {
+          runCatching { userDoc.collection("playlists").get().await() }.getOrNull()
+        }
+
+        // Step 3: Delete user's personal subcollections in parallel
+        val subcollections = listOf(
+          "favorites",
+          "following",
+          "followers",
+          "followed_artists",
+          "downloads",
+          "notifications",
+          "blocked_users",
+          "follow_requests",
+          "message_requests",
+          "outgoing_requests"
+        )
+        val deleteSubcollectionsJob = async {
+          subcollections.map { col ->
+            async { deleteQueryInBatches(userDoc.collection(col)) }
+          }.awaitAll()
+        }
+
+        // Step 4: Clean cross-user follow edges & peer counters in parallel
+        val deletePeerEdgesJob = async {
+          val followingSnap = followingDeferred.await()
+          val followedTargetIds = followingSnap?.documents
+            ?.map { sanitizeFirestoreId(it.getString("targetUserId").orEmpty().ifBlank { it.id }) }
+            ?.filter { it.isNotBlank() && it != userId }
+            ?.distinct()
+            .orEmpty()
+
+          val followersSnap = followersDeferred.await()
+          val followerIds = followersSnap?.documents
+            ?.map { sanitizeFirestoreId(it.getString("targetUserId").orEmpty().ifBlank { it.id }) }
+            ?.filter { it.isNotBlank() && it != userId }
+            ?.distinct()
+            .orEmpty()
+
+          val outgoingSnap = outgoingDeferred.await()
+          val outgoingPairs = outgoingSnap?.documents?.mapNotNull { doc ->
+            val recipientId = sanitizeFirestoreId(doc.getString("recipientId").orEmpty())
+            val requestType = doc.getString("requestType").orEmpty()
+            if (recipientId.isBlank() || recipientId == userId) null else requestType to recipientId
+          }.orEmpty()
+
+          val peerTasks = mutableListOf<Deferred<Unit>>()
+
+          for (targetId in followedTargetIds) {
+            peerTasks += async {
+              runCatching {
+                db.collection("users").document(targetId).collection("followers").document(userId).delete().await()
+              }
+              runCatching { adjustPublicProfileCount(targetId, "followerCount", -1L) }
+              runCatching {
+                db.collection("users").document(targetId).collection("notifications")
+                  .document("follow_${userId}_${targetId}").delete().await()
+              }
+              Unit
+            }
+          }
+
+          for (followerId in followerIds) {
+            peerTasks += async {
+              runCatching {
+                db.collection("users").document(followerId).collection("following").document(userId).delete().await()
+              }
+              runCatching { adjustPublicProfileCount(followerId, "followingCount", -1L) }
+              Unit
+            }
+          }
+
+          for ((reqType, recipientId) in outgoingPairs) {
+            peerTasks += async {
+              if (reqType == "FOLLOW") {
+                runCatching {
+                  db.collection("users").document(recipientId).collection("follow_requests").document(userId).delete().await()
+                }
+                runCatching {
+                  db.collection("users").document(recipientId).collection("notifications")
+                    .document("follow_req_${userId}_${recipientId}").delete().await()
+                }
+              } else if (reqType == "MESSAGE") {
+                runCatching {
+                  db.collection("users").document(recipientId).collection("message_requests").document(userId).delete().await()
+                }
+                runCatching {
+                  db.collection("users").document(recipientId).collection("notifications")
+                    .document("msg_req_${userId}_${recipientId}").delete().await()
+                }
+              }
+              Unit
+            }
+          }
+
+          peerTasks.awaitAll()
+        }
+
+        // Step 5: Delete all 2-sided direct chat threads & batched messages in parallel
+        val deleteChatsJob = async {
+          val chatsSnap = chatsDeferred.await()
+          chatsSnap?.documents?.map { chatDoc ->
+            async {
+              deleteQueryInBatches(
+                chatDoc.reference.collection("messages").whereArrayContains("participantIds", userId)
+              )
+              runCatching { chatDoc.reference.delete().await() }
+              Unit
+            }
+          }?.awaitAll()
+        }
+
+        // Step 6: Delete own activities and stories (with subcollections) in parallel
+        val deleteActivitiesAndStoriesJob = async {
+          val actsSnap = activitiesDeferred.await()
+          val actTasks = actsSnap?.documents?.map { actDoc ->
+            async {
+              deleteQueryInBatches(
+                actDoc.reference.collection("comments").whereEqualTo("activityId", actDoc.id)
+              )
+              deleteQueryInBatches(actDoc.reference.collection("likes"))
+              runCatching { actDoc.reference.delete().await() }
+              Unit
+            }
+          }.orEmpty()
+
+          val stSnap = storiesDeferred.await()
+          val storyTasks = stSnap?.documents?.map { storyDoc ->
+            async {
+              deleteQueryInBatches(storyDoc.reference.collection("likes"))
+              runCatching { storyDoc.reference.delete().await() }
+              Unit
+            }
+          }.orEmpty()
+
+          (actTasks + storyTasks).awaitAll()
+        }
+
+        // Step 7: Delete playlists in parallel
+        val deletePlaylistsJob = async {
+          val playlistsSnap = playlistsDeferred.await()
+          playlistsSnap?.documents?.map { pl ->
+            async {
+              deleteQueryInBatches(pl.reference.collection("tracks"))
+              runCatching { pl.reference.delete().await() }
+              Unit
+            }
+          }?.awaitAll()
+        }
+
+        // Step 8: Best-effort cleanup of user likes/comments on other users' recent posts/stories
+        // Bound to a strict 1.2s budget and executed concurrently with core steps
+        val secondaryCleanupJob = async {
+          withTimeoutOrNull(1200L) {
+            runCatching {
+              val recentActivities = db.collection("activity_feed").limit(20).get().await()
+              val actCleanups = recentActivities.documents.mapNotNull { actDoc ->
+                if (actDoc.getString("userId") == userId) return@mapNotNull null
+                async {
+                  val likeRef = actDoc.reference.collection("likes").document(userId)
+                  val likeSnap = runCatching { likeRef.get().await() }.getOrNull()
+                  if (likeSnap != null && likeSnap.exists()) {
+                    runCatching { likeRef.delete().await() }
+                    runCatching {
+                      db.runTransaction { tx ->
+                        val snap = tx.get(actDoc.reference)
+                        val cur = (snap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
+                        if (cur > 0L) {
+                          tx.update(
+                            actDoc.reference,
+                            mapOf("likesCount" to (cur - 1L), "updatedAt" to FieldValue.serverTimestamp())
+                          )
+                        }
+                      }.await()
+                    }
+                  }
+                  val userCommentsSnap = runCatching {
+                    actDoc.reference.collection("comments")
+                      .whereEqualTo("activityId", actDoc.id)
+                      .whereEqualTo("userId", userId)
+                      .get()
+                      .await()
+                  }.getOrNull()
+                  userCommentsSnap?.documents?.forEach { runCatching { it.reference.delete().await() } }
+                }
+              }
+              val recentStories = db.collection("stories").limit(15).get().await()
+              val storyCleanups = recentStories.documents.mapNotNull { storyDoc ->
+                if (storyDoc.getString("userId") == userId) return@mapNotNull null
+                async {
+                  val likeRef = storyDoc.reference.collection("likes").document(userId)
+                  val likeSnap = runCatching { likeRef.get().await() }.getOrNull()
+                  if (likeSnap != null && likeSnap.exists()) {
+                    runCatching { likeRef.delete().await() }
+                  }
+                }
+              }
+              (actCleanups + storyCleanups).awaitAll()
+            }
+          }
+        }
+
+        // Await core parallel jobs
+        deletePublicProfileJob.await()
+        deleteSubcollectionsJob.await()
+        deletePeerEdgesJob.await()
+        deleteChatsJob.await()
+        deleteActivitiesAndStoriesJob.await()
+        deletePlaylistsJob.await()
+        secondaryCleanupJob.await()
+
+        // Delete root user document
+        userDoc.delete().await()
       }
 
-      runCatching { db.collection("public_profiles").document(userId).delete().await() }
-      runCatching { userDoc.delete().await() }
-
+      // 9. Delete Firebase Authentication account last
       currentUser.delete().await()
       Result.success(Unit)
     } catch (e: CancellationException) {
@@ -673,37 +909,11 @@ class VizyonFirestoreRepository(
       if (currentlyFollowing) {
         followingRef.delete().await()
         runCatching { followerRef.delete().await() }
+        runCatching { adjustPublicProfileCount(targetId, "followerCount", -1L) }
+        runCatching { adjustPublicProfileCount(userId, "followingCount", -1L) }
         runCatching {
-          val targetPublicRef = db.collection("public_profiles").document(targetId)
-          db.runTransaction { tx ->
-            val snap = tx.get(targetPublicRef)
-            val cur = snap.getLong("followerCount") ?: 0L
-            if (cur > 0L) {
-              tx.update(
-                targetPublicRef,
-                mapOf(
-                  "followerCount" to (cur - 1L),
-                  "updatedAt" to FieldValue.serverTimestamp()
-                )
-              )
-            }
-          }.await()
-        }
-        runCatching {
-          val myPublicRef = db.collection("public_profiles").document(userId)
-          db.runTransaction { tx ->
-            val snap = tx.get(myPublicRef)
-            val cur = snap.getLong("followingCount") ?: 0L
-            if (cur > 0L) {
-              tx.update(
-                myPublicRef,
-                mapOf(
-                  "followingCount" to (cur - 1L),
-                  "updatedAt" to FieldValue.serverTimestamp()
-                )
-              )
-            }
-          }.await()
+          db.collection("users").document(targetId).collection("notifications")
+            .document("follow_${userId}_${targetId}").delete().await()
         }
       } else {
         if (isBlockedByPeer(uid, targetId, preferCacheOnly = true)) {
@@ -731,44 +941,49 @@ class VizyonFirestoreRepository(
             )
           ).await()
         }
-        runCatching {
-          val targetPublicRef = db.collection("public_profiles").document(targetId)
-          db.runTransaction { tx ->
-            val snap = tx.get(targetPublicRef)
-            if (snap.exists()) {
-              val cur = snap.getLong("followerCount") ?: 0L
-              tx.update(
-                targetPublicRef,
-                mapOf(
-                  "followerCount" to (cur + 1L),
-                  "updatedAt" to FieldValue.serverTimestamp()
-                )
-              )
-            }
-          }.await()
-        }
-        runCatching {
-          val myPublicRef = db.collection("public_profiles").document(userId)
-          db.runTransaction { tx ->
-            val snap = tx.get(myPublicRef)
-            if (snap.exists()) {
-              val cur = snap.getLong("followingCount") ?: 0L
-              tx.update(
-                myPublicRef,
-                mapOf(
-                  "followingCount" to (cur + 1L),
-                  "updatedAt" to FieldValue.serverTimestamp()
-                )
-              )
-            }
-          }.await()
-        }
+        runCatching { adjustPublicProfileCount(targetId, "followerCount", 1L) }
+        runCatching { adjustPublicProfileCount(userId, "followingCount", 1L) }
       }
       Result.success(Unit)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.WRITE, path)
+      Result.failure(e)
+    }
+  }
+
+  suspend fun removeFollower(
+    userId: String,
+    followerUserId: String
+  ): Result<Unit> {
+    val safeFollowerId = sanitizeFirestoreId(followerUserId)
+    if (safeFollowerId.isBlank() || safeFollowerId == userId) {
+      return Result.failure(IllegalArgumentException("Geçersiz takipçi."))
+    }
+    val path = "users/$userId/followers/$safeFollowerId"
+    return try {
+      val uid = requireUserId()
+      check(uid == userId)
+      val myFollowerRef = db.collection("users").document(uid).collection("followers").document(safeFollowerId)
+      val peerFollowingRef = db.collection("users").document(safeFollowerId).collection("following").document(uid)
+
+      val batch = db.batch()
+      batch.delete(myFollowerRef)
+      batch.delete(peerFollowingRef)
+      batch.commit().await()
+
+      runCatching { adjustPublicProfileCount(uid, "followerCount", -1L) }
+      runCatching { adjustPublicProfileCount(safeFollowerId, "followingCount", -1L) }
+      runCatching {
+        db.collection("users").document(uid).collection("notifications")
+          .document("follow_${safeFollowerId}_${uid}").delete().await()
+      }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, path)
       Result.failure(e)
     }
   }
@@ -1087,6 +1302,35 @@ class VizyonFirestoreRepository(
     }
   }
 
+  suspend fun withdrawFollowRequest(
+    requesterId: String,
+    recipientId: String
+  ): Result<Unit> {
+    val safeRecipient = sanitizeFirestoreId(recipientId)
+    val path = "users/$safeRecipient/follow_requests/$requesterId"
+    return try {
+      val uid = requireUserId()
+      check(uid == requesterId && safeRecipient != uid)
+      val reqRef = db.collection("users").document(safeRecipient).collection("follow_requests").document(uid)
+      val outgoingRef = db.collection("users").document(uid).collection("outgoing_requests").document("follow_$safeRecipient")
+      val notifRef =
+        db.collection("users").document(safeRecipient).collection("notifications")
+          .document("follow_req_${uid}_${safeRecipient}")
+
+      val batch = db.batch()
+      batch.delete(reqRef)
+      batch.delete(outgoingRef)
+      batch.commit().await()
+      runCatching { notifRef.delete().await() }
+      Result.success(Unit)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.DELETE, path)
+      Result.failure(e)
+    }
+  }
+
   suspend fun respondToFollowRequest(
     recipientId: String,
     request: FollowRequest,
@@ -1124,16 +1368,8 @@ class VizyonFirestoreRepository(
             "updatedAt" to FieldValue.serverTimestamp()
           )
         ).await()
-        runCatching {
-          val myPubRef = db.collection("public_profiles").document(uid)
-          db.runTransaction { tx ->
-            val snap = tx.get(myPubRef)
-            if (snap.exists()) {
-              val cur = snap.getLong("followerCount") ?: 0L
-              tx.update(myPubRef, mapOf("followerCount" to (cur + 1L), "updatedAt" to FieldValue.serverTimestamp()))
-            }
-          }.await()
-        }
+        runCatching { adjustPublicProfileCount(uid, "followerCount", 1L) }
+        runCatching { adjustPublicProfileCount(requesterId, "followingCount", 1L) }
       }
       reqRef.delete().await()
       runCatching {
@@ -1483,10 +1719,19 @@ class VizyonFirestoreRepository(
   fun observeChatMessages(chatId: String, userId: String): Flow<List<DirectChatMessage>> =
     observeChatMessagesWithPending(chatId, userId).map { it.first }
 
-  private fun generateChronologicalMessageId(): String {
+  private fun generateChronologicalDocId(prefix: String): String {
     val ts = System.currentTimeMillis().toString().padStart(14, '0')
     val suffix = UUID.randomUUID().toString().replace("-", "").take(6)
-    return sanitizeFirestoreId("msg_${ts}_$suffix")
+    return sanitizeFirestoreId("${prefix}_${ts}_$suffix")
+  }
+
+  private fun generateChronologicalMessageId(): String = generateChronologicalDocId("msg")
+
+  private fun ensureValidRuleId(raw: String, prefix: String, fallbackSeed: String): String {
+    val sanitized = sanitizeFirestoreId(raw).take(128)
+    if (sanitized.isNotBlank()) return sanitized
+    val hash = kotlin.math.abs(fallbackSeed.hashCode()).toString()
+    return sanitizeFirestoreId("${prefix}_$hash").ifBlank { "${prefix}_item" }.take(128)
   }
 
   suspend fun sendDirectMessage(
@@ -2115,21 +2360,38 @@ class VizyonFirestoreRepository(
 
   fun observePublicActivityFeed(userId: String): Flow<List<ActivityFeedItem>> = flow {
     val path = "activity_feed"
-    emitAll(
+    fun mapActivitySnapshot(snap: com.google.firebase.firestore.QuerySnapshot): List<ActivityFeedItem> =
+      snap.documents.mapNotNull { doc ->
+        runCatching {
+          val item = doc.toObject(ActivityFeedItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          item?.copy(id = doc.id)
+        }.getOrNull()
+      }
+        .filter { it.visibility.isBlank() || it.visibility == "PUBLIC" }
+        .sortedByDescending { it.createdAt?.toDate()?.time ?: it.updatedAt?.toDate()?.time ?: 0L }
+
+    val orderedFlow =
       db.collection("activity_feed")
+        .orderBy("createdAt", Query.Direction.DESCENDING)
         .limit(35)
-        .snapshots()
-        .map { snap ->
-          snap.documents.mapNotNull { doc ->
-            runCatching {
-              val item = doc.toObject(ActivityFeedItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-              if (item != null) {
-                item.copy(id = doc.id)
-              } else null
-            }.getOrNull()
+        .snapshots(MetadataChanges.INCLUDE)
+        .map(::mapActivitySnapshot)
+    val fallbackFlow =
+      db.collection("activity_feed")
+        .limit(50)
+        .snapshots(MetadataChanges.INCLUDE)
+        .map(::mapActivitySnapshot)
+
+    emitAll(
+      orderedFlow
+        .catch { err ->
+          val ffe = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+          if (ffe?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+            Log.w("VizyonFirestoreRepo", "activity_feed ordered query precondition failed; using fallback query", ffe)
+            emitAll(fallbackFlow)
+          } else {
+            throw err
           }
-          .filter { it.visibility.isBlank() || it.visibility == "PUBLIC" }
-          .sortedByDescending { it.createdAt?.toDate()?.time ?: it.updatedAt?.toDate()?.time ?: 0L }
         }
         .wrapFirestoreErrors(userId, OperationType.LIST, path)
     )
@@ -2144,23 +2406,26 @@ class VizyonFirestoreRepository(
     track: MusicTrack,
     note: String,
     repostedFromName: String = "",
-    repostedFromHandle: String = ""
-  ): Result<Unit> {
-    val activityId = sanitizeFirestoreId("act_${UUID.randomUUID().toString().take(12)}")
-    val path = "activity_feed/$activityId"
+    repostedFromHandle: String = "",
+    activityId: String = generateChronologicalDocId("act")
+  ): Result<String> {
+    val resolvedId = sanitizeFirestoreId(activityId).ifBlank { generateChronologicalDocId("act") }
+    val path = "activity_feed/$resolvedId"
     return try {
       val uid = requireUserId()
       check(uid == userId)
       val safeHandle = normalizeHandle(userHandle, userName)
+      val safeTrackId = ensureValidRuleId(track.trackId, "trk", track.title)
+      val safeArtistId = ensureValidRuleId(track.artistId, "art", track.artistName)
       val payload =
         mutableMapOf<String, Any>(
-          "userId" to userId,
+          "userId" to uid,
           "userName" to userName.ifBlank { "Vizyon Dinleyicisi" }.take(50),
           "userHandle" to safeHandle,
           "actionType" to actionType.name,
-          "trackId" to sanitizeFirestoreId(track.trackId),
+          "trackId" to safeTrackId,
           "trackTitle" to track.title.ifBlank { "Bilinmeyen Parça" }.take(160),
-          "artistId" to sanitizeFirestoreId(track.artistId),
+          "artistId" to safeArtistId,
           "artistName" to track.artistName.ifBlank { "Sanatçı" }.take(120),
           "albumArtUrl" to track.artworkUrl.take(500),
           "youtubeVideoId" to track.youtubeVideoId.take(64),
@@ -2183,8 +2448,17 @@ class VizyonFirestoreRepository(
       if (repostedFromHandle.isNotBlank()) {
         payload["repostedFromHandle"] = normalizeHandle(repostedFromHandle)
       }
-      db.collection("activity_feed").document(activityId).set(payload).await()
-      Result.success(Unit)
+      withTimeout(8_500L) {
+        db.collection("activity_feed").document(resolvedId).set(payload).await()
+      }
+      Result.success(resolvedId)
+    } catch (e: TimeoutCancellationException) {
+      val timeoutEx = IllegalStateException(
+        "Paylaşım sunucuya zamanında ulaşmadı. Bağlantını kontrol edip tekrar dene.",
+        e
+      )
+      handleFirestoreError(timeoutEx, OperationType.CREATE, path)
+      Result.failure(timeoutEx)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -2211,36 +2485,39 @@ class VizyonFirestoreRepository(
       val likeRef = parentRef.collection("likes").document(uid)
 
       val nowLiked =
-        db.runTransaction { tx ->
-          val parentSnap = tx.get(parentRef)
-          val likeSnap = tx.get(likeRef)
-          val curLikes = (parentSnap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
-          if (likeSnap.exists()) {
-            tx.delete(likeRef)
-            if (parentSnap.exists()) {
-              tx.update(
-                parentRef,
-                mapOf(
-                  "likesCount" to (curLikes - 1L).coerceAtLeast(0L),
+        withTimeout(8_500L) {
+          db.runTransaction { tx ->
+            val parentSnap = tx.get(parentRef)
+            val likeSnap = tx.get(likeRef)
+            val curLikes = (parentSnap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
+            if (likeSnap.exists()) {
+              tx.delete(likeRef)
+              if (parentSnap.exists()) {
+                tx.update(
+                  parentRef,
+                  mapOf(
+                    "likesCount" to (curLikes - 1L).coerceAtLeast(0L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                  )
+                )
+              }
+              false
+            } else {
+              if (!parentSnap.exists()) {
+                throw IllegalStateException("Bu paylaşım artık mevcut değil veya silinmiş.")
+              }
+              val likePayload =
+                mutableMapOf<String, Any>(
+                  "userId" to uid,
+                  "displayName" to userName.ifBlank { "Vizyon Dinleyicisi" }.take(50),
+                  "handle" to safeHandle,
+                  "createdAt" to FieldValue.serverTimestamp(),
                   "updatedAt" to FieldValue.serverTimestamp()
                 )
-              )
-            }
-            false
-          } else {
-            val likePayload =
-              mutableMapOf<String, Any>(
-                "userId" to uid,
-                "displayName" to userName.ifBlank { "Vizyon Dinleyicisi" }.take(50),
-                "handle" to safeHandle,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-              )
-            if (safeAvatar.isNotBlank()) {
-              likePayload["photoUrl"] = safeAvatar
-            }
-            tx.set(likeRef, likePayload)
-            if (parentSnap.exists()) {
+              if (safeAvatar.isNotBlank()) {
+                likePayload["photoUrl"] = safeAvatar
+              }
+              tx.set(likeRef, likePayload)
               tx.update(
                 parentRef,
                 mapOf(
@@ -2248,12 +2525,16 @@ class VizyonFirestoreRepository(
                   "updatedAt" to FieldValue.serverTimestamp()
                 )
               )
+              true
             }
-            true
-          }
-        }.await()
+          }.await()
+        }
 
       Result.success(nowLiked)
+    } catch (e: TimeoutCancellationException) {
+      val timeoutEx = IllegalStateException("Beğeni işlemi zaman aşımına uğradı. Tekrar dene.", e)
+      handleFirestoreError(timeoutEx, OperationType.WRITE, path)
+      Result.failure(timeoutEx)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -2322,7 +2603,7 @@ class VizyonFirestoreRepository(
     text: String
   ): Result<Unit> {
     val safeActivityId = sanitizeFirestoreId(activityId)
-    val commentId = sanitizeFirestoreId("cmt_${UUID.randomUUID().toString().take(12)}")
+    val commentId = generateChronologicalDocId("cmt")
     val path = "activity_feed/$safeActivityId/comments/$commentId"
     return try {
       val uid = requireUserId()
@@ -2348,20 +2629,29 @@ class VizyonFirestoreRepository(
         commentPayload["userAvatarUrl"] = safeAvatar
       }
 
-      commentRef.set(commentPayload).await()
-      db.runTransaction { tx ->
-        val snap = tx.get(parentRef)
-        val curCount = snap.getLong("commentsCount") ?: 0L
-        tx.update(
-          parentRef,
-          mapOf(
-            "commentsCount" to (curCount + 1L),
-            "updatedAt" to FieldValue.serverTimestamp()
+      withTimeout(8_500L) {
+        db.runTransaction { tx ->
+          val snap = tx.get(parentRef)
+          if (!snap.exists()) {
+            throw IllegalStateException("Bu paylaşım artık mevcut değil veya silinmiş.")
+          }
+          val curCount = (snap.getLong("commentsCount") ?: 0L).coerceAtLeast(0L)
+          tx.set(commentRef, commentPayload)
+          tx.update(
+            parentRef,
+            mapOf(
+              "commentsCount" to (curCount + 1L),
+              "updatedAt" to FieldValue.serverTimestamp()
+            )
           )
-        )
-      }.await()
+        }.await()
+      }
 
       Result.success(Unit)
+    } catch (e: TimeoutCancellationException) {
+      val timeoutEx = IllegalStateException("Yorum zamanında gönderilemedi. Tekrar dene.", e)
+      handleFirestoreError(timeoutEx, OperationType.CREATE, path)
+      Result.failure(timeoutEx)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -2376,8 +2666,9 @@ class VizyonFirestoreRepository(
     userName: String,
     userHandle: String,
     userAvatarUrl: String,
-    quoteNote: String
-  ): Result<Unit> {
+    quoteNote: String,
+    activityId: String = generateChronologicalDocId("act")
+  ): Result<String> {
     val safeOriginalId = sanitizeFirestoreId(original.id)
     val track =
       MusicTrack(
@@ -2400,33 +2691,34 @@ class VizyonFirestoreRepository(
         track = track,
         note = quoteNote.trim().ifBlank { original.note },
         repostedFromName = original.userName.ifBlank { "Dinleyici" },
-        repostedFromHandle = original.userHandle.ifBlank { "@vizyon" }
+        repostedFromHandle = original.userHandle.ifBlank { "@vizyon" },
+        activityId = activityId
       )
-    if (publishRes.isFailure) return publishRes
+    val createdId = publishRes.getOrElse { return Result.failure(it) }
 
     val path = "activity_feed/$safeOriginalId"
-    return try {
-      val parentRef = db.collection("activity_feed").document(safeOriginalId)
-      db.runTransaction { tx ->
-        val snap = tx.get(parentRef)
-        if (snap.exists()) {
-          val curReposts = snap.getLong("repostsCount") ?: 0L
-          tx.update(
-            parentRef,
-            mapOf(
-              "repostsCount" to (curReposts + 1L),
-              "updatedAt" to FieldValue.serverTimestamp()
+    runCatching {
+      withTimeout(5_000L) {
+        val parentRef = db.collection("activity_feed").document(safeOriginalId)
+        db.runTransaction { tx ->
+          val snap = tx.get(parentRef)
+          if (snap.exists()) {
+            val curReposts = (snap.getLong("repostsCount") ?: 0L).coerceAtLeast(0L)
+            tx.update(
+              parentRef,
+              mapOf(
+                "repostsCount" to (curReposts + 1L),
+                "updatedAt" to FieldValue.serverTimestamp()
+              )
             )
-          )
-        }
-      }.await()
-      Result.success(Unit)
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      handleFirestoreError(e, OperationType.UPDATE, path)
-      Result.failure(e)
+          }
+        }.await()
+      }
+    }.onFailure { err ->
+      if (err is CancellationException && err !is TimeoutCancellationException) throw err
+      Log.w("VizyonFirestoreRepo", "Repost counter increment failed for $path", err)
     }
+    return Result.success(createdId)
   }
 
   suspend fun deleteActivityItem(userId: String, activityId: String): Result<Unit> {
@@ -2436,23 +2728,20 @@ class VizyonFirestoreRepository(
       val uid = requireUserId()
       check(uid == userId)
       val docRef = db.collection("activity_feed").document(safeId)
-      runCatching {
-        docRef.collection("comments")
-          .whereEqualTo("userId", uid)
-          .get()
-          .await()
-          .documents
-          .forEach { it.reference.delete().await() }
+      withTimeout(8_500L) {
+        runCatching {
+          deleteQueryInBatches(docRef.collection("comments").whereEqualTo("activityId", safeId))
+        }
+        runCatching {
+          deleteQueryInBatches(docRef.collection("likes"))
+        }
+        docRef.delete().await()
       }
-      runCatching {
-        docRef.collection("likes")
-          .get()
-          .await()
-          .documents
-          .forEach { it.reference.delete().await() }
-      }
-      docRef.delete().await()
       Result.success(Unit)
+    } catch (e: TimeoutCancellationException) {
+      val timeoutEx = IllegalStateException("Silme işlemi zaman aşımına uğradı. Tekrar dene.", e)
+      handleFirestoreError(timeoutEx, OperationType.DELETE, path)
+      Result.failure(timeoutEx)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -2465,23 +2754,41 @@ class VizyonFirestoreRepository(
 
   fun observePublicStories(userId: String): Flow<List<MusicStoryItem>> = flow {
     val path = "stories"
-    emitAll(
+    fun mapStoriesSnapshot(snap: com.google.firebase.firestore.QuerySnapshot): List<MusicStoryItem> {
+      val now = System.currentTimeMillis()
+      return snap.documents.mapNotNull { doc ->
+        runCatching {
+          val item = doc.toObject(MusicStoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+          item?.copy(id = doc.id)
+        }.getOrNull()
+      }
+        .filter { it.visibility.isBlank() || it.visibility == "PUBLIC" }
+        .filter { it.expiresAtMillis == 0L || it.expiresAtMillis > now }
+        .sortedByDescending { it.createdAt?.toDate()?.time ?: it.updatedAt?.toDate()?.time ?: 0L }
+    }
+
+    val orderedFlow =
       db.collection("stories")
+        .orderBy("createdAt", Query.Direction.DESCENDING)
         .limit(35)
-        .snapshots()
-        .map { snap ->
-          val now = System.currentTimeMillis()
-          snap.documents.mapNotNull { doc ->
-            runCatching {
-              val item = doc.toObject(MusicStoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-              if (item != null) {
-                item.copy(id = doc.id)
-              } else null
-            }.getOrNull()
+        .snapshots(MetadataChanges.INCLUDE)
+        .map(::mapStoriesSnapshot)
+    val fallbackFlow =
+      db.collection("stories")
+        .limit(50)
+        .snapshots(MetadataChanges.INCLUDE)
+        .map(::mapStoriesSnapshot)
+
+    emitAll(
+      orderedFlow
+        .catch { err ->
+          val ffe = generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+          if (ffe?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+            Log.w("VizyonFirestoreRepo", "stories ordered query precondition failed; using fallback query", ffe)
+            emitAll(fallbackFlow)
+          } else {
+            throw err
           }
-          .filter { it.visibility.isBlank() || it.visibility == "PUBLIC" }
-          .filter { it.expiresAtMillis == 0L || it.expiresAtMillis > now }
-          .sortedByDescending { it.createdAt?.toDate()?.time ?: it.updatedAt?.toDate()?.time ?: 0L }
         }
         .wrapFirestoreErrors(userId, OperationType.LIST, path)
     )
@@ -2494,23 +2801,26 @@ class VizyonFirestoreRepository(
     userAvatarUrl: String,
     track: MusicTrack,
     note: String,
-    cardTheme: StoryCardTheme
+    cardTheme: StoryCardTheme,
+    storyId: String = generateChronologicalDocId("story")
   ): Result<String> {
-    val storyId = sanitizeFirestoreId("story_${UUID.randomUUID().toString().take(12)}")
-    val path = "stories/$storyId"
+    val resolvedId = sanitizeFirestoreId(storyId).ifBlank { generateChronologicalDocId("story") }
+    val path = "stories/$resolvedId"
     return try {
       val uid = requireUserId()
       check(uid == userId)
       val safeHandle = normalizeHandle(userHandle, userName)
+      val safeTrackId = ensureValidRuleId(track.trackId, "trk", track.title)
+      val safeArtistId = ensureValidRuleId(track.artistId, "art", track.artistName)
       val now = System.currentTimeMillis()
       val payload =
         mutableMapOf<String, Any>(
           "userId" to uid,
           "userName" to userName.ifBlank { "Vizyon Dinleyicisi" }.take(50),
           "userHandle" to safeHandle,
-          "trackId" to sanitizeFirestoreId(track.trackId).take(128),
+          "trackId" to safeTrackId,
           "trackTitle" to track.title.ifBlank { "Parça" }.take(160),
-          "artistId" to sanitizeFirestoreId(track.artistId).take(128),
+          "artistId" to safeArtistId,
           "artistName" to track.artistName.ifBlank { "Sanatçı" }.take(120),
           "albumArtUrl" to track.artworkUrl.take(500),
           "youtubeVideoId" to track.youtubeVideoId.take(64),
@@ -2526,7 +2836,9 @@ class VizyonFirestoreRepository(
       if (safeAvatar.isNotBlank()) {
         payload["userAvatarUrl"] = safeAvatar
       }
-      db.collection("stories").document(storyId).set(payload).await()
+      withTimeout(8_500L) {
+        db.collection("stories").document(resolvedId).set(payload).await()
+      }
 
       // Asynchronously notify followers about the new music story
       db.collection("users").document(uid).collection("followers").limit(50).get()
@@ -2542,10 +2854,10 @@ class VizyonFirestoreRepository(
                 "senderHandle" to safeHandle,
                 "type" to NotificationType.STORY.name,
                 "message" to "$userName yeni bir müzik hikayesi paylaştı",
-                "trackId" to sanitizeFirestoreId(track.trackId).take(128),
-                "trackTitle" to track.title.take(160),
+                "trackId" to safeTrackId,
+                "trackTitle" to track.title.ifBlank { "Parça" }.take(160),
                 "targetType" to "STORY",
-                "targetId" to storyId,
+                "targetId" to resolvedId,
                 "read" to false,
                 "sent" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -2559,7 +2871,11 @@ class VizyonFirestoreRepository(
           FcmWorkerWakeHelper.pingWakeAsync()
         }
 
-      Result.success(storyId)
+      Result.success(resolvedId)
+    } catch (e: TimeoutCancellationException) {
+      val timeoutEx = IllegalStateException("Hikaye zamanında gönderilemedi. Tekrar dene.", e)
+      handleFirestoreError(timeoutEx, OperationType.CREATE, path)
+      Result.failure(timeoutEx)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -2574,8 +2890,14 @@ class VizyonFirestoreRepository(
     return try {
       val uid = requireUserId()
       check(uid == userId)
-      db.collection("stories").document(safeId).delete().await()
+      withTimeout(8_500L) {
+        db.collection("stories").document(safeId).delete().await()
+      }
       Result.success(Unit)
+    } catch (e: TimeoutCancellationException) {
+      val timeoutEx = IllegalStateException("Hikaye silme zaman aşımına uğradı. Tekrar dene.", e)
+      handleFirestoreError(timeoutEx, OperationType.DELETE, path)
+      Result.failure(timeoutEx)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -2807,14 +3129,28 @@ class VizyonFirestoreRepository(
     trackTitle: String = "",
     message: String,
     targetType: String = "",
-    targetId: String = ""
+    targetId: String = "",
+    documentIdOverride: String? = null
   ): Result<Unit> {
     val safeRecipient = sanitizeFirestoreId(recipientUserId)
     if (safeRecipient.isBlank()) return Result.success(Unit)
-    val notifId = sanitizeFirestoreId("notif_${UUID.randomUUID().toString().take(12)}")
+    val uid = try {
+      requireUserId()
+    } catch (e: Exception) {
+      return Result.failure(e)
+    }
+    val deterministicDefault =
+      when (type) {
+        NotificationType.FOLLOW_REQUEST -> "follow_req_${sanitizeFirestoreId(uid)}_${safeRecipient}"
+        NotificationType.MESSAGE_REQUEST -> "msg_req_${sanitizeFirestoreId(uid)}_${safeRecipient}"
+        NotificationType.FOLLOW -> "follow_${sanitizeFirestoreId(uid)}_${safeRecipient}"
+        else -> null
+      }
+    val rawNotifId = documentIdOverride?.takeIf { it.isNotBlank() } ?: deterministicDefault
+    val notifId =
+      sanitizeFirestoreId(rawNotifId ?: "notif_${UUID.randomUUID().toString().take(12)}").take(128)
     val path = "users/$safeRecipient/notifications/$notifId"
     return try {
-      val uid = requireUserId()
       if (safeRecipient == uid || safeRecipient == senderId) {
         if (safeRecipient == uid) return Result.success(Unit)
       }
@@ -2858,6 +3194,9 @@ class VizyonFirestoreRepository(
         payload["targetId"] = cleanTargetId
       }
       val notifRef = db.collection("users").document(safeRecipient).collection("notifications").document(notifId)
+      if (!rawNotifId.isNullOrBlank()) {
+        runCatching { notifRef.delete().await() }
+      }
       var lastWriteError: Exception? = null
       for (attempt in 0 until 3) {
         try {

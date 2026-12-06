@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.BuildConfig
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,6 +77,7 @@ import com.example.model.MessageRequest
 import com.example.model.ReportReason
 import com.example.model.UiState
 import com.example.model.formatRelativeTimeTr
+import com.example.model.sanitizeFirestoreId
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,6 +88,9 @@ fun RequestsModalSheet(
   onDismiss: () -> Unit,
   onRespondFollowRequest: (FollowRequest, Boolean) -> Unit,
   onRespondMessageRequest: (MessageRequest, Boolean) -> Unit,
+  myFollowingIds: Set<String> = emptySet(),
+  outgoingRequestKeys: Set<String> = emptySet(),
+  onToggleFollowRequester: (FollowRequest) -> Unit = {},
   onNotifyMessage: (String) -> Unit = {},
   onRetry: () -> Unit = {}
 ) {
@@ -94,6 +100,8 @@ fun RequestsModalSheet(
   val messageList = (messageRequestsState as? UiState.Success)?.data.orEmpty()
   var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
   var playingVoiceReqId by remember { mutableStateOf<String?>(null) }
+
+  val sessionAcceptedRequests = remember { mutableStateMapOf<String, FollowRequest>() }
 
   DisposableEffect(Unit) {
     onDispose {
@@ -143,9 +151,15 @@ fun RequestsModalSheet(
         )
       }
 
+      val pendingList = followList.filter { it.id !in sessionAcceptedRequests.keys }
+      val acceptedList = sessionAcceptedRequests.values.toList()
+      val pendingCount = pendingList.size
+      val totalActiveFollowCount = pendingCount + acceptedList.size
+      val followBadgeLabel = if (pendingCount > 0) pendingCount.toString() else if (totalActiveFollowCount > 0) totalActiveFollowCount.toString() else "0"
+
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         StudioInteractiveChip(
-          label = "Takip (${followList.size})",
+          label = "Takip ($followBadgeLabel)",
           selected = selectedTab == 0,
           leadingIcon = Icons.Rounded.PersonAdd,
           onClick = { selectedTab = 0 },
@@ -175,21 +189,21 @@ fun RequestsModalSheet(
             )
           }
           is UiState.Success -> {
-            if (followList.isEmpty()) {
+            if (pendingList.isEmpty() && acceptedList.isEmpty()) {
               EmptySocialCard(
                 icon = Icons.Rounded.PersonAdd,
                 title = "Bekleyen takip isteği yok",
                 subtitle = "Onaylı takip modu açıkken gelen yeni takip istekleri burada görünür."
               )
             } else {
-              val uniqueFollowList =
-                followList.distinctBy { "freq_${it.id}_${it.requesterId}" }
+              val uniquePendingList =
+                pendingList.distinctBy { "freq_${it.id}_${it.requesterId}" }
               LazyColumn(
                 contentPadding = PaddingValues(bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth().weight(1f)
               ) {
-                items(uniqueFollowList, key = { "freq_${it.id}_${it.requesterId}" }) { req ->
+                items(uniquePendingList, key = { "freq_p_${it.id}_${it.requesterId}" }) { req ->
                   GlassStudioCard(
                     highlighted = true,
                     cornerRadius = 18.dp,
@@ -226,7 +240,14 @@ fun RequestsModalSheet(
                       }
                       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
-                          onClick = { onRespondFollowRequest(req, true) },
+                          onClick = {
+                            val reqUid = sanitizeFirestoreId(req.requesterId.ifBlank { req.id })
+                            val alreadyFollowing = reqUid in myFollowingIds
+                            onRespondFollowRequest(req, true)
+                            if (!alreadyFollowing && reqUid.isNotBlank()) {
+                              sessionAcceptedRequests[req.id] = req
+                            }
+                          },
                           modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                             .testTag("accept_follow_req_${req.id}")
                         ) {
@@ -235,7 +256,10 @@ fun RequestsModalSheet(
                           Text("Kabul Et", fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(
-                          onClick = { onRespondFollowRequest(req, false) },
+                          onClick = {
+                            sessionAcceptedRequests.remove(req.id)
+                            onRespondFollowRequest(req, false)
+                          },
                           modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                             .testTag("decline_follow_req_${req.id}")
                         ) {
@@ -244,6 +268,82 @@ fun RequestsModalSheet(
                           Text("Reddet")
                         }
                       }
+                    }
+                  }
+                }
+
+                items(acceptedList, key = { "freq_a_${it.id}_${it.requesterId}" }) { req ->
+                  val reqUid = sanitizeFirestoreId(req.requesterId.ifBlank { req.id })
+                  val isFollowing = reqUid in myFollowingIds
+                  val isPending = "follow_${reqUid}::PENDING" in outgoingRequestKeys
+
+                  GlassStudioCard(
+                    highlighted = true,
+                    cornerRadius = 18.dp,
+                    modifier = Modifier.fillMaxWidth().testTag("follow_request_accepted_card_${req.id}")
+                  ) {
+                    Column(
+                      verticalArrangement = Arrangement.spacedBy(10.dp),
+                      modifier = Modifier.padding(12.dp)
+                    ) {
+                      Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                      ) {
+                        StudioAvatar(
+                          photoUrlOrPath = req.requesterAvatarUrl,
+                          contentDescription = req.requesterName,
+                          size = 44.dp
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                          Text(
+                            text = req.requesterName.ifBlank { "Vizyon Dinleyicisi" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                          )
+                          Text(
+                            text = "${req.requesterHandle.ifBlank { "@vizyon" }} • ${formatRelativeTimeTr(req.createdAt)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                          )
+                        }
+                        Surface(
+                          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                          shape = RoundedCornerShape(999.dp)
+                        ) {
+                          Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                          ) {
+                            Icon(
+                              Icons.Rounded.Check,
+                              contentDescription = null,
+                              tint = MaterialTheme.colorScheme.primary,
+                              modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                              text = "Onaylandı",
+                              style = MaterialTheme.typography.labelSmall,
+                              color = MaterialTheme.colorScheme.primary,
+                              fontWeight = FontWeight.Bold
+                            )
+                          }
+                        }
+                      }
+
+                      StudioFollowToggleButton(
+                        isFollowing = isFollowing,
+                        isPending = isPending,
+                        followLabel = "Sen de Takip Et",
+                        followingLabel = "Takibi Bırak",
+                        pendingLabel = "İstek Gönderildi",
+                        onClick = { onToggleFollowRequester(req) },
+                        modifier = Modifier.fillMaxWidth().testTag("follow_back_req_btn_${req.id}")
+                      )
                     }
                   }
                 }
@@ -672,7 +772,7 @@ fun DataSafetyModalSheet(onDismiss: () -> Unit) {
             }
             Column {
               Text(
-                text = "GOOGLE PLAY DATA SAFETY • v2.9.1",
+                text = "GOOGLE PLAY DATA SAFETY • v${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold
@@ -726,8 +826,14 @@ fun DataSafetyModalSheet(onDismiss: () -> Unit) {
       }
       item {
         DataSafetySectionCard(
-          title = "6. Veri Silme, Engelleme & Şikayet Hakkı",
-          body = "Diğer kullanıcıları engelleyebilir veya şikayet edebilirsin. Profil Ayarları altındaki Hesabı Kalıcı Sil duvarı üzerinden tüm verilerini ve bulut kaydını tek dokunuşla kalıcı olarak silebilirsin. Reklam SDK'sı veya üçüncü taraf izleyici yoktur."
+          title = "6. Reklamlar & Rıza Yönetimi (Google AdMob)",
+          body = "Vizyon Music; Akış içinde özel tasarımlı Native kartlar ve her 5 şarkı değişiminde oynatıcıyı duraklatarak açılan Geçiş Reklamları için Google AdMob SDK kullanır. AdMob yalnızca reklam sunumu, sıklık sınırı ve geçersiz trafik önleme amacıyla Reklam Kimliği (AD_ID) ve uygulama etkileşimlerini HTTPS/TLS ile işler; gerekli bölgelerde Google UMP rıza penceresi sunulur."
+        )
+      }
+      item {
+        DataSafetySectionCard(
+          title = "7. Veri Silme, Engelleme & Şikayet Hakkı",
+          body = "Diğer kullanıcıları engelleyebilir veya şikayet edebilirsin. Profil Ayarları altındaki Hesabı Kalıcı Sil duvarı üzerinden tüm verilerini ve bulut kaydını tek dokunuşla kalıcı olarak silebilirsin. Kişisel verilerin üçüncü taraflara satılmaz."
         )
       }
       item {

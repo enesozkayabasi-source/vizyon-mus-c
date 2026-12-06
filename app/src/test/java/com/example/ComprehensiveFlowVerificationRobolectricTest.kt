@@ -1145,4 +1145,129 @@ class ComprehensiveFlowVerificationRobolectricTest {
     assertTrue(playPauseClicked)
     assertTrue(nextClicked)
   }
+
+  @Test
+  fun viewModel_inspectInitialTabAndRemoveFollower_workConsistently() = runBlocking {
+    val vm = createGuestViewModel()
+    vm.inspectFollowLists("local", initialTab = 1)
+    assertEquals(1, vm.inspectedFollowInitialTab.value)
+    assertEquals("local", vm.inspectedFollowUserId.value)
+    vm.inspectFollowLists("local", initialTab = 0)
+    assertEquals(0, vm.inspectedFollowInitialTab.value)
+    vm.closeInspectFollowLists()
+    assertNull(vm.inspectedFollowUserId.value)
+
+    vm.removeFollower("target_private_1", "Aslı")
+    pumpMainUntil { vm.snackbarMessage.value?.contains("Aslı") == true }
+    assertTrue(vm.snackbarMessage.value!!.contains("takipten çıkarıldı"))
+  }
+
+  @Test
+  fun skipNext_and_skipPrevious_keepMiniPlayerCompact_withoutExpandingNowPlaying() = runBlocking {
+    val vm = createGuestViewModel()
+    val track1 =
+      MusicTrack(
+        trackId = "compact_skip_1",
+        title = "Şarkı 1",
+        artistId = "art_1",
+        artistName = "Sanatçı 1",
+        durationMs = 180_000L,
+        youtubeVideoId = "dQw4w9WgXcQ",
+        source = TrackSource.YOUTUBE
+      )
+    val track2 =
+      MusicTrack(
+        trackId = "compact_skip_2",
+        title = "Şarkı 2",
+        artistId = "art_2",
+        artistName = "Sanatçı 2",
+        durationMs = 200_000L,
+        youtubeVideoId = "3JZ_D3ELwOQ",
+        source = TrackSource.YOUTUBE
+      )
+    val queue = listOf(track1, track2)
+
+    assertEquals(0, vm.openNowPlayingNonce.value)
+    vm.playTrack(track1, queue)
+    pumpMainUntil { vm.playbackState.value.currentTrack?.trackId == track1.trackId }
+    assertEquals(1, vm.openNowPlayingNonce.value)
+
+    // Skipping forward from MiniPlayer must NOT expand fullscreen NowPlaying
+    vm.skipNext()
+    pumpMainUntil { vm.playbackState.value.currentTrack?.trackId == track2.trackId }
+    assertEquals(1, vm.openNowPlayingNonce.value)
+
+    // Skipping backward must also stay in compact form
+    vm.skipPrevious()
+    pumpMainUntil { vm.playbackState.value.currentTrack?.trackId == track1.trackId }
+    assertEquals(1, vm.openNowPlayingNonce.value)
+
+    // Explicit compact playTrack(openFullscreen = false) also keeps nonce unchanged
+    vm.playTrack(track2, queue, openFullscreen = false)
+    pumpMainUntil { vm.playbackState.value.currentTrack?.trackId == track2.trackId }
+    assertEquals(1, vm.openNowPlayingNonce.value)
+
+    // Explicit tap with default openFullscreen = true opens NowPlaying
+    vm.playTrack(track1, queue)
+    pumpMainUntil { vm.playbackState.value.currentTrack?.trackId == track1.trackId }
+    assertEquals(2, vm.openNowPlayingNonce.value)
+  }
+
+  @Test
+  fun fifthTrackChange_pausesPlaybackAndQueuesInterstitial_thenResumesTargetTrack() = runBlocking {
+    val vm = createGuestViewModel()
+    var readyForAd = true
+    vm.adReadyChecker = { readyForAd }
+
+    val tracks =
+      (1..5).map { idx ->
+        MusicTrack(
+          trackId = "ad_gate_$idx",
+          title = "Parça $idx",
+          artistId = "art_$idx",
+          artistName = "Sanatçı $idx",
+          durationMs = 180_000L,
+          youtubeVideoId = "vid0000000$idx",
+          source = TrackSource.YOUTUBE
+        )
+      }
+
+    // Track changes 1..4 proceed immediately without queuing interstitial
+    for (i in 0..3) {
+      vm.playTrack(tracks[i], tracks, openFullscreen = false)
+      pumpMainUntil { vm.playbackState.value.currentTrack?.trackId == tracks[i].trackId }
+      assertNull(vm.pendingInterstitialRequest.value)
+    }
+
+    // Simulate active video playing before 5th change
+    playerManager.onIFrameReady(tracks[3].youtubeVideoId)
+    playerManager.onIFrameStateChanged(1)
+    assertTrue(vm.playbackState.value.isPlaying)
+
+    val nonceBefore5th = vm.openNowPlayingNonce.value
+    // 5th track change via skipNext (compact mode): pauses playback & emits pending interstitial
+    vm.skipNext()
+    val pending = vm.pendingInterstitialRequest.value
+    assertNotNull(pending)
+    assertEquals(tracks[4].trackId, pending!!.track.trackId)
+    assertFalse(pending.openFullscreen)
+    assertFalse(vm.playbackState.value.isPlaying)
+    assertEquals(nonceBefore5th, vm.openNowPlayingNonce.value)
+
+    // Dismissing interstitial resumes 5th track without opening fullscreen NowPlaying
+    vm.onInterstitialAdCompleted(pending)
+    assertNull(vm.pendingInterstitialRequest.value)
+    pumpMainUntil { vm.playbackState.value.currentTrack?.trackId == tracks[4].trackId }
+    assertEquals(nonceBefore5th, vm.openNowPlayingNonce.value)
+
+    // Debug config safety: always resolves official Google test IDs in debug builds
+    assertEquals(
+      com.example.ads.VizyonAdUnitConfig.TEST_NATIVE_AD_UNIT_ID,
+      com.example.ads.VizyonAdUnitConfig.resolveNativeAdUnitId()
+    )
+    assertEquals(
+      com.example.ads.VizyonAdUnitConfig.TEST_INTERSTITIAL_AD_UNIT_ID,
+      com.example.ads.VizyonAdUnitConfig.resolveInterstitialAdUnitId()
+    )
+  }
 }

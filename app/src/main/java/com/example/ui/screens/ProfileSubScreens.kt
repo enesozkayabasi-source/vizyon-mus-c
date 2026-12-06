@@ -403,6 +403,8 @@ internal fun ProfileAboutPrivacySubScreen(
   onOpenNotifications: () -> Unit,
   onUnblockUser: (String) -> Unit = {},
   onOpenDataSafety: () -> Unit = {},
+  isAdPrivacyOptionsRequired: Boolean = false,
+  onOpenAdPrivacyOptions: () -> Unit = {},
   onRefreshFcmToken: () -> Unit = {},
   onSendTestNotification: () -> Unit = {},
   onNotifyMessage: (String) -> Unit
@@ -570,6 +572,14 @@ internal fun ProfileAboutPrivacySubScreen(
             onClick = onOpenDataSafety,
             modifier = Modifier.fillMaxWidth().testTag("open_data_safety_btn")
           )
+          if (isAdPrivacyOptionsRequired) {
+            StudioGlassButton(
+              text = "Reklam Gizlilik Tercihleri",
+              icon = Icons.Rounded.Shield,
+              onClick = onOpenAdPrivacyOptions,
+              modifier = Modifier.fillMaxWidth().testTag("open_ad_privacy_options_btn")
+            )
+          }
         }
       }
     }

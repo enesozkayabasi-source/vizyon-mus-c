@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.BuildConfig
 import com.example.model.ApiBridgeStatus
 import com.example.model.AppLanguage
 import com.example.model.ArtistSummary
@@ -133,11 +134,13 @@ class HybridMusicRepository(
 
   val okHttpClient: OkHttpClient =
     OkHttpClient.Builder()
-      .connectTimeout(15, TimeUnit.SECONDS)
-      .readTimeout(20, TimeUnit.SECONDS)
+      .connectTimeout(8, TimeUnit.SECONDS)
+      .readTimeout(10, TimeUnit.SECONDS)
       .followRedirects(true)
       .addInterceptor(
-        HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC }
+        HttpLoggingInterceptor().apply {
+          level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
+        }
       )
       .build()
 

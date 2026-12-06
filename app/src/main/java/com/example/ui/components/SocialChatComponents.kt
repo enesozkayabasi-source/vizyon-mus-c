@@ -3429,10 +3429,13 @@ fun FollowConnectionsModalSheet(
   onOpenChatById: (String) -> Unit,
   blockedUsers: List<BlockedUser> = emptyList(),
   isOwnCommunity: Boolean = false,
+  initialTab: Int = 0,
+  onRemoveFollower: (targetUserId: String, displayName: String) -> Unit = { _, _ -> },
+  onUnfollowUser: (targetUserId: String, displayName: String) -> Unit = { _, _ -> },
   onUnblockUser: (String) -> Unit = {},
   onRetry: () -> Unit = {}
 ) {
-  var selectedTab by remember { mutableIntStateOf(0) }
+  var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, if (isOwnCommunity) 2 else 1)) }
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val followersList = (followersState as? UiState.Success)?.data.orEmpty()
   val followingList = (followingState as? UiState.Success)?.data.orEmpty()
@@ -3614,6 +3617,7 @@ fun FollowConnectionsModalSheet(
                 items(uniqueConnections, key = { "${selectedTab}_${it.id}_${it.targetUserId}" }) { conn ->
                   val targetUid = conn.targetUserId.ifBlank { conn.id }
                   val isSelf = targetUid == currentUserId
+                  val displayLabel = conn.displayName.ifBlank { "Vizyon Dinleyicisi" }
                   GlassStudioCard(
                     cornerRadius = 18.dp,
                     onClick = { onOpenProfileById(targetUid) },
@@ -3621,17 +3625,17 @@ fun FollowConnectionsModalSheet(
                   ) {
                     Row(
                       verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(10.dp),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
                       modifier = Modifier.padding(12.dp)
                     ) {
                       StudioAvatar(
                         photoUrlOrPath = conn.photoUrl,
-                        contentDescription = conn.displayName,
+                        contentDescription = displayLabel,
                         size = 44.dp
                       )
                       Column(modifier = Modifier.weight(1f)) {
                         Text(
-                          text = conn.displayName.ifBlank { "Vizyon Dinleyicisi" },
+                          text = displayLabel,
                           style = MaterialTheme.typography.titleSmall,
                           fontWeight = FontWeight.Bold,
                           maxLines = 1,
@@ -3642,10 +3646,32 @@ fun FollowConnectionsModalSheet(
                             if (targetUid in myFollowingIds) "${conn.handle.ifBlank { "@vizyon" }} • Takip ediliyor"
                             else conn.handle.ifBlank { "@vizyon" },
                           style = MaterialTheme.typography.labelSmall,
-                          color = MaterialTheme.colorScheme.primary
+                          color = MaterialTheme.colorScheme.primary,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis
                         )
                       }
                       if (!isSelf) {
+                        if (isOwnCommunity && selectedTab == 0) {
+                          StudioGlassButton(
+                            text = "Takipten Çıkart",
+                            tintColor = MaterialTheme.colorScheme.error,
+                            borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.48f),
+                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            onClick = { onRemoveFollower(targetUid, displayLabel) },
+                            modifier = Modifier.testTag("remove_follower_btn_$targetUid")
+                          )
+                        } else if (isOwnCommunity && selectedTab == 1) {
+                          StudioGlassButton(
+                            text = "Takibi Bırak",
+                            tintColor = MaterialTheme.colorScheme.primary,
+                            borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            onClick = { onUnfollowUser(targetUid, displayLabel) },
+                            modifier = Modifier.testTag("unfollow_connection_btn_$targetUid")
+                          )
+                        }
                         StudioCircleIconButton(
                           icon = Icons.Rounded.ChatBubbleOutline,
                           contentDescription = "Mesaj gönder",

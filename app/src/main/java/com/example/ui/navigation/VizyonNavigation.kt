@@ -100,6 +100,8 @@ import com.example.model.PublicProfile
 import com.example.model.UiState
 import com.example.model.groupStoriesByUser
 import com.example.model.sanitizeFirestoreId
+import com.example.ads.VizyonAdMobManager
+import com.example.ads.findHostActivity
 import com.example.notifications.VizyonNotificationHelper
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.AnimatedWaveformBackdrop
@@ -195,6 +197,7 @@ fun VizyonMainShell(
   val followingState by viewModel.followingState.collectAsStateWithLifecycle()
   val followersState by viewModel.followersState.collectAsStateWithLifecycle()
   val inspectedFollowUserId by viewModel.inspectedFollowUserId.collectAsStateWithLifecycle()
+  val inspectedFollowInitialTab by viewModel.inspectedFollowInitialTab.collectAsStateWithLifecycle()
   val inspectedFollowingState by viewModel.inspectedFollowingState.collectAsStateWithLifecycle()
   val inspectedFollowersState by viewModel.inspectedFollowersState.collectAsStateWithLifecycle()
   val directChatsState by viewModel.directChatsState.collectAsStateWithLifecycle()
@@ -233,6 +236,9 @@ fun VizyonMainShell(
   val failedMessageErrors by viewModel.failedMessageErrors.collectAsStateWithLifecycle()
   val chatErrorBanner by viewModel.chatErrorBanner.collectAsStateWithLifecycle()
   val isBlockedByActivePeer by viewModel.isBlockedByActivePeerState.collectAsStateWithLifecycle()
+  val pendingInterstitial by viewModel.pendingInterstitialRequest.collectAsStateWithLifecycle()
+  val feedNativeAds by VizyonAdMobManager.cachedNativeAds.collectAsStateWithLifecycle()
+  val isAdPrivacyOptionsRequired by VizyonAdMobManager.isPrivacyOptionsRequired.collectAsStateWithLifecycle()
 
   var showNowPlaying by remember { mutableStateOf(false) }
   var showNotificationInbox by remember { mutableStateOf(false) }
@@ -247,6 +253,23 @@ fun VizyonMainShell(
 
   LaunchedEffect(Unit) {
     VizyonNotificationHelper.ensureChannel(context)
+    VizyonAdMobManager.ensureNativePoolPreloaded(context, desiredCount = 2)
+  }
+
+  LaunchedEffect(pendingInterstitial, isVaultLocked) {
+    val pending = pendingInterstitial ?: return@LaunchedEffect
+    if (isVaultLocked) {
+      viewModel.onInterstitialAdCompleted(pending)
+      return@LaunchedEffect
+    }
+    val hostActivity = context.findHostActivity()
+    if (hostActivity != null) {
+      VizyonAdMobManager.showInterstitialIfReady(hostActivity) {
+        viewModel.onInterstitialAdCompleted(pending)
+      }
+    } else {
+      viewModel.onInterstitialAdCompleted(pending)
+    }
   }
 
   LaunchedEffect(isVaultLocked) {
@@ -635,6 +658,10 @@ fun VizyonMainShell(
                 onRepostActivity = { activity, quote -> viewModel.repostActivity(activity, quote) },
                 onDeleteActivityPost = { viewModel.deleteActivityPost(it) },
                 onToggleFollowListener = { viewModel.toggleFollowListener(it) },
+                onRemoveFollower = { listener ->
+                  viewModel.removeFollower(listener.userId.ifBlank { listener.id }, listener.displayName)
+                },
+                followerIds = myFollowerIds,
                 onOpenDirectChat = { viewModel.openDirectChat(it) },
                 onOpenDirectChatById = { viewModel.openDirectChatById(it) },
                 onDeleteDirectChat = { viewModel.deleteDirectChat(it) },
@@ -671,7 +698,8 @@ fun VizyonMainShell(
                       )
                   }
                 },
-                onRetrySocialSync = { viewModel.retrySocialSync() }
+                onRetrySocialSync = { viewModel.retrySocialSync() },
+                nativeAds = feedNativeAds
               )
             }
             composable<LibraryRoute> {
@@ -746,13 +774,25 @@ fun VizyonMainShell(
                 blockedUsers = blockedUsers,
                 onUnblockUser = { viewModel.unblockUser(it) },
                 onOpenDataSafety = { showDataSafetySheet = true },
+                isAdPrivacyOptionsRequired = isAdPrivacyOptionsRequired,
+                onOpenAdPrivacyOptions = {
+                  val host = context.findHostActivity()
+                  if (host != null) {
+                    VizyonAdMobManager.showPrivacyOptionsForm(host) { err ->
+                      if (!err.isNullOrBlank()) {
+                        viewModel.notifyUser("Reklam tercihleri açılamadı: $err")
+                      }
+                    }
+                  }
+                },
                 onDefaultStoryThemeChange = { viewModel.updateDefaultStoryTheme(it) },
                 onChatBackgroundThemeChange = { viewModel.updateChatBackgroundTheme(it) },
                 onChatBubbleStyleChange = { viewModel.updateChatBubbleStyle(it) },
                 onPickChatWallpaper = { viewModel.updateChatWallpaperFromUri(context, it) },
                 onResetChatWallpaper = { viewModel.resetChatWallpaper() },
                 onUpdateFavoriteGenres = { viewModel.updateFavoriteGenres(it) },
-                onOpenFollowLists = { viewModel.inspectFollowLists(currentUserId ?: "local") },
+                onOpenFollowLists = { viewModel.inspectFollowLists(currentUserId ?: "local", 0) },
+                onOpenFollowingLists = { viewModel.inspectFollowLists(currentUserId ?: "local", 1) },
                 onSyncCloudBackupNow = { viewModel.syncCloudBackupNow() },
                 onRefreshFcmToken = { viewModel.refreshFcmTokenNow() },
                 onSendTestNotification = { viewModel.sendLocalTestNotification() },
@@ -810,7 +850,7 @@ fun VizyonMainShell(
           onPostFanMessage = { artId, msg, tag -> viewModel.postFanMessage(artId, msg, tag) },
           onCheerFanPost = { artId, post -> viewModel.cheerFanPost(artId, post) },
           bottomOverlayContent =
-            if (artistWebViewAllowed && sharedWebView != null) {
+            if (artistWebViewAllowed) {
               {
                 MiniPlayerBar(
                   playbackState = playbackState,
@@ -877,7 +917,7 @@ fun VizyonMainShell(
               .testTag("chat_overlay_container")
         ) {
           if (!showNowPlaying) {
-            if (chatWebViewAllowed && sharedWebView != null) {
+            if (chatWebViewAllowed) {
               MiniPlayerBar(
                 playbackState = playbackState,
                 sharedWebView = sharedWebView,
@@ -1135,6 +1175,9 @@ fun VizyonMainShell(
             if (accept) showRequestsSheet = false
             viewModel.respondToMessageRequest(req, accept, openChatOnAccept = accept)
           },
+          myFollowingIds = myFollowingIds,
+          outgoingRequestKeys = outgoingRequestKeys,
+          onToggleFollowRequester = { req -> viewModel.followBackFromRequest(req) },
           onNotifyMessage = { viewModel.notifyUser(it) },
           onRetry = { viewModel.retrySocialSync() }
         )
@@ -1229,6 +1272,9 @@ fun VizyonMainShell(
           },
           blockedUsers = blockedUsers,
           isOwnCommunity = isOwnCommunity,
+          initialTab = inspectedFollowInitialTab,
+          onRemoveFollower = { uid, name -> viewModel.removeFollower(uid, name) },
+          onUnfollowUser = { uid, name -> viewModel.unfollowUserById(uid, name) },
           onUnblockUser = { viewModel.unblockUser(it) },
           onRetry = { viewModel.retrySocialSync() }
         )

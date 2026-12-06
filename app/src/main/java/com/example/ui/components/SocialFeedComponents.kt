@@ -32,13 +32,16 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -586,6 +589,7 @@ fun QuickSocialComposerCard(
 fun RichActivityPostCard(
   event: ActivityFeedItem,
   likedByMe: Boolean,
+  isAuthor: Boolean = false,
   onOpenAuthorProfile: () -> Unit,
   onPlayTrack: (MusicTrack) -> Unit,
   onArtistClick: (ArtistSummary) -> Unit,
@@ -593,7 +597,9 @@ fun RichActivityPostCard(
   onOpenComments: () -> Unit,
   onOpenRepost: () -> Unit,
   onOpenLikers: () -> Unit = {},
-  onLongPress: () -> Unit = {}
+  onLongPress: () -> Unit = {},
+  onMoreClick: () -> Unit = onLongPress,
+  onDeleteClick: (() -> Unit)? = null
 ) {
   val actionType = ActivityActionType.fromRaw(event.actionType)
   val source = TrackSource.fromRaw(event.source)
@@ -649,40 +655,56 @@ fun RichActivityPostCard(
 
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier =
-          Modifier.fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .combinedClickable(
-              onClick = onOpenAuthorProfile,
-              onLongClick = triggerLongPress
-            )
-            .padding(vertical = 2.dp)
-            .testTag("post_author_btn_${event.id}")
+        modifier = Modifier.fillMaxWidth()
       ) {
-        StudioAvatar(
-          photoUrlOrPath = event.userAvatarUrl,
-          contentDescription = event.userName,
-          size = 44.dp
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = event.userName.ifBlank { "Vizyon Dinleyicisi" },
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier =
+            Modifier.weight(1f)
+              .defaultMinSize(minHeight = 48.dp)
+              .clip(RoundedCornerShape(14.dp))
+              .combinedClickable(
+                onClick = onOpenAuthorProfile,
+                onLongClick = triggerLongPress
+              )
+              .padding(vertical = 2.dp)
+              .testTag("post_author_btn_${event.id}")
+        ) {
+          StudioAvatar(
+            photoUrlOrPath = event.userAvatarUrl,
+            contentDescription = event.userName,
+            size = 44.dp
           )
-          Text(
-            text = "${event.userHandle.ifBlank { "@vizyon" }} • $relativeTime",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+          Spacer(modifier = Modifier.width(10.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = event.userName.ifBlank { "Vizyon Dinleyicisi" },
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+            Text(
+              text = "${event.userHandle.ifBlank { "@vizyon" }} • $relativeTime",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        CategoryBadgePill(label = actionType.label)
+        IconButton(
+          onClick = onMoreClick,
+          modifier = Modifier.size(48.dp).testTag("post_more_btn_${event.id}")
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.MoreVert,
+            contentDescription = "Gönderi seçenekleri",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
           )
         }
-        CategoryBadgePill(label = actionType.label)
       }
 
       if (event.note.isNotBlank()) {
@@ -794,7 +816,7 @@ fun RichActivityPostCard(
 
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.fillMaxWidth()
       ) {
         SocialActionPill(
@@ -822,6 +844,24 @@ fun RichActivityPostCard(
           onClick = onOpenRepost,
           modifier = Modifier.weight(1f).testTag("repost_activity_btn_${event.id}")
         )
+        if (isAuthor && onDeleteClick != null) {
+          IconButton(
+            onClick = onDeleteClick,
+            modifier =
+              Modifier.size(48.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
+                .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f), CircleShape)
+                .testTag("post_quick_delete_btn_${event.id}")
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.DeleteOutline,
+              contentDescription = "Gönderiyi sil",
+              tint = MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(20.dp)
+            )
+          }
+        }
       }
     }
   }

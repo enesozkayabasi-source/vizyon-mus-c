@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,15 +128,15 @@ fun OnboardingScreen(
 
   LaunchedEffect(isSignedInWithGoogle, currentStep) {
     if (isSignedInWithGoogle && currentStep == 0 && !autoSkipDispatched) {
-      delay(350L)
+      delay(60L)
       if (!autoSkipDispatched) {
         autoSkipDispatched = true
         onSkipOnboarding()
       }
     }
   }
-  var displayName by remember(initialDisplayName) { mutableStateOf(initialDisplayName) }
-  var handle by remember(initialDisplayName) {
+  var displayName by rememberSaveable { mutableStateOf(initialDisplayName) }
+  var handle by rememberSaveable {
     val autoHandle =
       initialDisplayName
         .lowercase(Locale.ROOT)
@@ -143,8 +144,34 @@ fun OnboardingScreen(
         .take(18)
     mutableStateOf(autoHandle)
   }
-  var bio by remember { mutableStateOf("") }
-  var previewAvatarPath by remember(initialAvatarPath) { mutableStateOf(initialAvatarPath) }
+  var userEnteredCustomName by rememberSaveable { mutableStateOf(initialDisplayName.isNotBlank()) }
+  var userEnteredCustomHandle by rememberSaveable { mutableStateOf(initialDisplayName.isNotBlank()) }
+  var userPickedCustomPhoto by rememberSaveable { mutableStateOf(initialAvatarPath.isNotBlank()) }
+  var bio by rememberSaveable { mutableStateOf("") }
+  var previewAvatarPath by rememberSaveable { mutableStateOf(initialAvatarPath) }
+
+  LaunchedEffect(initialDisplayName) {
+    if (initialDisplayName.isNotBlank()) {
+      if (!userEnteredCustomName && displayName.isBlank()) {
+        displayName = initialDisplayName
+      }
+      if (!userEnteredCustomHandle && handle.isBlank()) {
+        val autoHandle =
+          initialDisplayName
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9_]"), "")
+            .take(18)
+        handle = autoHandle
+      }
+    }
+  }
+
+  LaunchedEffect(initialAvatarPath) {
+    if (!userPickedCustomPhoto && initialAvatarPath.isNotBlank() && previewAvatarPath.isBlank()) {
+      previewAvatarPath = initialAvatarPath
+    }
+  }
+
   var passcode by remember { mutableStateOf("") }
   var passcodeConfirm by remember { mutableStateOf("") }
   var rememberMe by remember { mutableStateOf(true) }
@@ -186,6 +213,7 @@ fun OnboardingScreen(
     rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
       if (uri != null) {
         previewAvatarPath = uri.toString()
+        userPickedCustomPhoto = true
         onPickPhoto(uri)
       }
     }
@@ -224,7 +252,15 @@ fun OnboardingScreen(
       onGoogleSignInClicked(
         context = context,
         credentialManager = cm,
-        onAuthSuccess = { googleConnecting = false },
+        onAuthSuccess = {
+          googleConnecting = false
+          val fbPhoto = runCatching {
+            com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.photoUrl?.toString()
+          }.getOrNull().orEmpty()
+          if (!userPickedCustomPhoto && fbPhoto.isNotBlank()) {
+            previewAvatarPath = fbPhoto
+          }
+        },
         onAuthError = { err ->
           googleConnecting = false
           googleAuthError = err
@@ -333,6 +369,9 @@ fun OnboardingScreen(
                   bio = bio,
                   avatarPath = previewAvatarPath,
                   selectedCorner = selectedCorner,
+                  isSignedInWithGoogle = isSignedInWithGoogle,
+                  googleConnecting = googleConnecting,
+                  googleAuthError = googleAuthError,
                   onPickPhotoClick = {
                     photoPickerLauncher.launch(
                       PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -340,13 +379,16 @@ fun OnboardingScreen(
                   },
                   onDisplayNameChange = {
                     displayName = it
+                    userEnteredCustomName = true
                     validationError = null
                   },
                   onHandleChange = {
                     handle = it
+                    userEnteredCustomHandle = true
                     validationError = null
                   },
-                  onBioChange = { bio = it }
+                  onBioChange = { bio = it },
+                  onGoogleAuthClick = triggerGoogleAuth
                 )
               }
 

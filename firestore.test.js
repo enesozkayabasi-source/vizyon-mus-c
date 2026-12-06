@@ -459,6 +459,7 @@ test("Direct messages (/chats and /messages) and MESSAGE notifications enforce p
 test("PublicProfile recentTracks (max 5), /stories collection, and STORY deep-link notifications pass rules", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
   const ts = new Date(Date.now() - 2000);
 
   const recentTracks = [1, 2, 3, 4, 5].map((i) => ({
@@ -1136,6 +1137,181 @@ test("Music stories support likes count updates and likes subcollection with str
       likesCount: 0,
       updatedAt: new Date(Date.now() - 3000),
     })
+  );
+});
+
+test("Remove follower, withdraw follow request notification, and parent-owner cleanup enforce strict security bounds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = new Date(Date.now() - 5000);
+
+  // Create Alice & Bob public profiles
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      handle: "@alice",
+      discoverable: true,
+      followerCount: 1,
+      followingCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("public_profiles").doc(BOB_UID).set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      handle: "@bob",
+      discoverable: true,
+      followerCount: 0,
+      followingCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob follows Alice
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("following").doc(ALICE_UID).set({
+      targetUserId: ALICE_UID,
+      displayName: "Alice",
+      handle: "@alice",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).collection("followers").doc(BOB_UID).set({
+      targetUserId: BOB_UID,
+      displayName: "Bob",
+      handle: "@bob",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Charlie cannot remove Bob's following link to Alice
+  await assertFails(
+    charlieDb.collection("users").doc(BOB_UID).collection("following").doc(ALICE_UID).delete()
+  );
+
+  // Alice CAN remove Bob as her follower ("Takipten Çıkart") and decrement counts by 1
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("followers").doc(BOB_UID).delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(BOB_UID).collection("following").doc(ALICE_UID).delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).update({
+      followerCount: 0,
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(BOB_UID).update({
+      followingCount: 0,
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Reject jumping followingCount below 0 or by > 1 or with ghost fields
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(BOB_UID).update({
+      followingCount: -1,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("public_profiles").doc(BOB_UID).update({
+      followingCount: 2,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Bob sends a FOLLOW_REQUEST notification to Alice with deterministic ID, then withdraws it
+  const followReqNotifId = `follow_req_${BOB_UID}_${ALICE_UID}`;
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).collection("notifications").doc(followReqNotifId).set({
+      recipientId: ALICE_UID,
+      senderId: BOB_UID,
+      senderName: "Bob",
+      senderHandle: "@bob",
+      type: "FOLLOW_REQUEST",
+      message: "Sana takip isteği gönderdi.",
+      targetType: "REQUESTS",
+      targetId: BOB_UID,
+      read: false,
+      sent: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Charlie cannot delete Bob's notification sent to Alice
+  await assertFails(
+    charlieDb.collection("users").doc(ALICE_UID).collection("notifications").doc(followReqNotifId).delete()
+  );
+
+  // Bob CAN delete his own sent notification when withdrawing or deleting his account
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).collection("notifications").doc(followReqNotifId).delete()
+  );
+
+  // Parent post owner Alice can delete Bob's comment & like inside her activity post before deleting post
+  const actId = "act_cleanup_test";
+  await assertSucceeds(
+    aliceDb.collection("activity_feed").doc(actId).set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      userHandle: "@alice",
+      actionType: "SHARED_TRACK",
+      trackId: "tr_1",
+      trackTitle: "Test Track",
+      artistId: "art_1",
+      artistName: "Test Artist",
+      source: "HYBRID",
+      visibility: "PUBLIC",
+      likesCount: 0,
+      commentsCount: 0,
+      repostsCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("activity_feed").doc(actId).collection("comments").doc("cmt_bob_1").set({
+      activityId: actId,
+      userId: BOB_UID,
+      userName: "Bob",
+      userHandle: "@bob",
+      text: "Süper parça!",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("activity_feed").doc(actId).collection("likes").doc(BOB_UID).set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      handle: "@bob",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    charlieDb.collection("activity_feed").doc(actId).collection("comments").doc("cmt_bob_1").delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("activity_feed").doc(actId).collection("comments").doc("cmt_bob_1").delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("activity_feed").doc(actId).collection("likes").doc(BOB_UID).delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("activity_feed").doc(actId).delete()
   );
 });
 

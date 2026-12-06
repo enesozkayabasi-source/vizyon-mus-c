@@ -303,6 +303,7 @@ test("HTTP server exposes /health, /wake sweep trigger, and Play Console legal p
   const server = startHttpServer(telemetry, {
     port: 0,
     supportEmail: "destek@vizyon.app",
+    appAdsTxt: "google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0",
     onWake: async () => {
       wakeCalls += 1;
       return 2;
@@ -314,6 +315,9 @@ test("HTTP server exposes /health, /wake sweep trigger, and Play Console legal p
       await new Promise((resolve) => server.once("listening", resolve));
     }
     const port = server.address().port;
+    const appAdsRes = await httpGet(port, "/app-ads.txt");
+    assert.equal(appAdsRes.statusCode, 200);
+    assert.match(appAdsRes.body, /pub-1234567890123456/);
     const healthRes = await httpGet(port, "/health");
     assert.equal(healthRes.statusCode, 200);
     const parsed = JSON.parse(healthRes.body);

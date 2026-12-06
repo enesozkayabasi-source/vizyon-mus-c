@@ -382,12 +382,19 @@ internal fun OnboardingStep2IdentityAndAvatar(
   bio: String,
   avatarPath: String,
   selectedCorner: CornerDensity,
+  isSignedInWithGoogle: Boolean = false,
+  googleConnecting: Boolean = false,
+  googleAuthError: String? = null,
   onPickPhotoClick: () -> Unit,
   onDisplayNameChange: (String) -> Unit,
   onHandleChange: (String) -> Unit,
-  onBioChange: (String) -> Unit
+  onBioChange: (String) -> Unit,
+  onGoogleAuthClick: () -> Unit = {}
 ) {
   val radius = selectedCorner.cardCornerDp.dp
+  val primary = MaterialTheme.colorScheme.primary
+  val secondary = MaterialTheme.colorScheme.secondary
+
   Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
     ConcertStageHeadline(
       kicker = "PLAK KAPAĞI & KİMLİK",
@@ -443,6 +450,98 @@ internal fun OnboardingStep2IdentityAndAvatar(
       shape = RoundedCornerShape(radius),
       modifier = Modifier.fillMaxWidth().testTag("onboarding_bio_input")
     )
+
+    // Google Cloud Identity Link directly on Step 2 Identity panel
+    Surface(
+      color = if (isSignedInWithGoogle) {
+        secondary.copy(alpha = 0.12f)
+      } else {
+        primary.copy(alpha = 0.12f)
+      },
+      shape = RoundedCornerShape(radius),
+      modifier = Modifier
+        .fillMaxWidth()
+        .border(
+          width = 1.dp,
+          color = if (isSignedInWithGoogle) {
+            secondary.copy(alpha = 0.55f)
+          } else {
+            primary.copy(alpha = 0.45f)
+          },
+          shape = RoundedCornerShape(radius)
+        )
+        .clip(RoundedCornerShape(radius))
+        .clickable(
+          enabled = !isSignedInWithGoogle && !googleConnecting,
+          onClick = onGoogleAuthClick
+        )
+        .testTag("onboarding_step2_google_connect_btn")
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+      ) {
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier
+            .size(36.dp)
+            .background(
+              color = if (isSignedInWithGoogle) secondary.copy(alpha = 0.2f) else primary.copy(alpha = 0.2f),
+              shape = CircleShape
+            )
+        ) {
+          if (googleConnecting) {
+            androidx.compose.material3.CircularProgressIndicator(
+              modifier = Modifier.size(18.dp),
+              strokeWidth = 2.dp,
+              color = primary
+            )
+          } else if (isSignedInWithGoogle) {
+            Icon(
+              Icons.Rounded.CloudDone,
+              contentDescription = null,
+              tint = secondary,
+              modifier = Modifier.size(20.dp)
+            )
+          } else {
+            Icon(
+              Icons.Rounded.VerifiedUser,
+              contentDescription = null,
+              tint = primary,
+              modifier = Modifier.size(20.dp)
+            )
+          }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = if (isSignedInWithGoogle) "Google Hesabı Bağlandı" else "Google Hesabı Bağla",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+          )
+          Text(
+            text = if (isSignedInWithGoogle) {
+              "Belirlediğin sahne adı ve kullanıcı adın bulut hesabında koruma altında."
+            } else {
+              "Yazdığın ad ve kullanıcı adı silinmeden Google hesabınla güvenle eşlenir."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+      }
+    }
+
+    googleAuthError?.let { err ->
+      Text(
+        text = err,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier.padding(horizontal = 4.dp)
+      )
+    }
   }
 }
 

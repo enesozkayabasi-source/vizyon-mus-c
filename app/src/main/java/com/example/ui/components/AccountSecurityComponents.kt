@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,12 +23,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.GppMaybe
+import androidx.compose.material.icons.rounded.GroupRemove
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -216,9 +220,9 @@ fun AccountDeletionSecurityCard(
             if (ageVerified) append("• 13+ Güvenlik Duvarı: Onaylı\n")
             if (isSignedIn) {
               append("• Bulut Kimlik Duvarı: Aktif (${firebaseEmail ?: "Google"})\n")
-              append("• Hesap silme öncesi onay kutusu, SİL güvenlik kelimesi ve güncel Google doğrulaması istenir.")
+              append("• Silme işlemi öncesi silinecek tüm verileri listeleyen net onay penceresi ve gerekirse güncel Google doğrulaması uygulanır.")
             } else {
-              append("• Yerel profil, avatar, favoriler ve çalma listeleri silinmeden önce çok aşamalı onay uygulanır.")
+              append("• Yerel profil, avatar, favoriler ve çalma listeleri silinmeden önce silinecek tüm verileri listeleyen onay penceresi gösterilir.")
             }
           },
         style = MaterialTheme.typography.bodySmall,
@@ -248,49 +252,43 @@ fun DeleteAccountSecurityWallDialog(
   onDismiss: () -> Unit,
   onConfirmDelete: () -> Unit
 ) {
-  var ackChecked by remember { mutableStateOf(false) }
-  var confirmDeleteText by remember { mutableStateOf("") }
-
-  val cleanConfirm = confirmDeleteText.trim().uppercase(Locale.forLanguageTag("tr-TR"))
-  val isKeywordValid = cleanConfirm == "SİL" || cleanConfirm == "SIL"
-  val canProceed = ackChecked && isKeywordValid && !isDeletingAccount
+  val canProceed = !isDeletingAccount
 
   BackHandler(enabled = !isDeletingAccount) { onDismiss() }
 
   Box(
     contentAlignment = Alignment.Center,
-    modifier =
-      Modifier.fillMaxSize()
-        .zIndex(20f)
-        .background(Color.Black.copy(alpha = 0.74f))
-        .clickable(
-          interactionSource = remember { MutableInteractionSource() },
-          indication = null
-        ) { if (!isDeletingAccount) onDismiss() }
-        .padding(20.dp)
+    modifier = Modifier.fillMaxSize().zIndex(20f)
   ) {
+    Box(
+      modifier =
+        Modifier.fillMaxSize()
+          .background(Color.Black.copy(alpha = 0.74f))
+          .clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null
+          ) { if (!isDeletingAccount) onDismiss() }
+    )
     GlassStudioCard(
       highlighted = true,
       cornerRadius = 26.dp,
       modifier =
-        Modifier.fillMaxWidth()
+        Modifier.padding(20.dp)
+          .fillMaxWidth()
           .widthIn(max = 460.dp)
           .border(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f), RoundedCornerShape(26.dp))
-          .clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null
-          ) {}
+          .pointerInput(Unit) { detectTapGestures {} }
           .testTag("delete_account_dialog")
     ) {
       Column(
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState())
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(16.dp)
       ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Icon(Icons.Rounded.GppMaybe, contentDescription = null, tint = MaterialTheme.colorScheme.error)
           Spacer(modifier = Modifier.width(8.dp))
           Text(
-            text = "Hesap Silme Güvenlik Duvarı",
+            text = "Hesabını Kalıcı Olarak Sil",
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.error,
             fontWeight = FontWeight.Bold
@@ -310,56 +308,59 @@ fun DeleteAccountSecurityWallDialog(
             )
             if (isSignedIn && !firebaseEmail.isNullOrBlank()) {
               Text(
-                text = "Bulut Hesabı: $firebaseEmail",
+                text = "Google / Bulut Hesabı: $firebaseEmail",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.error
               )
             }
             Text(
-              text = "• Profil, avatar, favoriler, çalma listeleri, sosyal akış, bildirimler ve oturum kalıcı olarak silinir.",
+              text = "Bu işlem geri alınamaz. Onayladığında diğer kullanıcılardan tamamen görünmez olursun ve aşağıdaki tüm veriler kalıcı olarak silinir:",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
           }
         }
 
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
+        Column(
+          verticalArrangement = Arrangement.spacedBy(8.dp),
           modifier =
-            Modifier.fillMaxWidth()
-              .clip(MaterialTheme.shapes.small)
-              .clickable { ackChecked = !ackChecked }
-              .padding(vertical = 8.dp, horizontal = 4.dp)
-              .testTag("delete_account_ack_checkbox")
+            Modifier.testTag("delete_account_summary_list")
+              .fillMaxWidth()
+              .weight(1f, fill = false)
+              .verticalScroll(rememberScrollState())
         ) {
-          Checkbox(checked = ackChecked, onCheckedChange = null)
-          Spacer(modifier = Modifier.width(8.dp))
-          Text(
-            text = "Bu işlemin geri alınamayacağını ve tüm verilerimin kalıcı olarak silineceğini onaylıyorum.",
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium
+          DeleteAccountScopeRow(
+            icon = Icons.Rounded.AccountCircle,
+            title = "Hesap, Profil ve Kimlik",
+            detail = "Oturumun, profil kartın, kullanıcı adın ve avatarın tamamen kaldırılır."
+          )
+          DeleteAccountScopeRow(
+            icon = Icons.Rounded.ChatBubbleOutline,
+            title = "Tüm İkili Sohbetler ve Mesaj Geçmişi",
+            detail = "Diğer kullanıcılarla olan tüm sohbet odaları ve mesajlar her iki taraf için silinir."
+          )
+          DeleteAccountScopeRow(
+            icon = Icons.Rounded.DynamicFeed,
+            title = "Akış Paylaşımları, Hikayeler, Beğeni ve Yorumlar",
+            detail = "Tüm gönderilerin, hikayelerin ve başkalarının gönderilerindeki izlerin silinir."
+          )
+          DeleteAccountScopeRow(
+            icon = Icons.Rounded.GroupRemove,
+            title = "Takipçiler, Takip Bağlantıları ve İstekler",
+            detail = "Karşılıklı tüm takip bağlantıları, bekleyen istekler ve bildirim izleri temizlenir."
+          )
+          DeleteAccountScopeRow(
+            icon = Icons.Rounded.LibraryMusic,
+            title = "Kütüphane ve Cihaz İçi Veriler",
+            detail = "Favoriler, çalma listeleri, dinleme geçmişi ve cihaz önbelleği sıfırlanır."
           )
         }
-
-        Text(
-          text = "Doğrulama için aşağıdaki kutuya SİL yazın:",
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.Bold
-        )
-        OutlinedTextField(
-          value = confirmDeleteText,
-          onValueChange = { if (it.length <= 10) confirmDeleteText = it },
-          placeholder = { Text("SİL") },
-          singleLine = true,
-          isError = confirmDeleteText.isNotBlank() && !isKeywordValid,
-          modifier = Modifier.fillMaxWidth().testTag("delete_account_confirm_input")
-        )
 
         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
           TextButton(onClick = onDismiss, enabled = !isDeletingAccount) { Text("Vazgeç") }
           Spacer(modifier = Modifier.width(8.dp))
           StudioGradientCtaButton(
-            text = if (isSignedIn) "Doğrula ve Sil" else "Kalıcı Sil",
+            text = if (isDeletingAccount) "Siliniyor..." else "Hesabı ve Verileri Sil",
             enabled = canProceed,
             isLoading = isDeletingAccount,
             gradientColors = listOf(MaterialTheme.colorScheme.error, Color(0xFF991B1B)),
@@ -367,6 +368,44 @@ fun DeleteAccountSecurityWallDialog(
             modifier = Modifier.testTag("confirm_delete_account_btn")
           )
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun DeleteAccountScopeRow(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  title: String,
+  detail: String
+) {
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    shape = RoundedCornerShape(14.dp),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Row(
+      verticalAlignment = Alignment.Top,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.error,
+        modifier = Modifier.size(18.dp).padding(top = 2.dp)
+      )
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Bold
+        )
+        Text(
+          text = detail,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
       }
     }
   }
@@ -384,27 +423,26 @@ fun ReauthenticateAccountDialog(
 
   Box(
     contentAlignment = Alignment.Center,
-    modifier =
-      Modifier.fillMaxSize()
-        .zIndex(20f)
-        .background(Color.Black.copy(alpha = 0.74f))
-        .clickable(
-          interactionSource = remember { MutableInteractionSource() },
-          indication = null
-        ) { if (!isReauthenticating) onDismiss() }
-        .padding(20.dp)
+    modifier = Modifier.fillMaxSize().zIndex(20f)
   ) {
+    Box(
+      modifier =
+        Modifier.fillMaxSize()
+          .background(Color.Black.copy(alpha = 0.74f))
+          .clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null
+          ) { if (!isReauthenticating) onDismiss() }
+    )
     GlassStudioCard(
       highlighted = true,
       cornerRadius = 26.dp,
       modifier =
-        Modifier.fillMaxWidth()
+        Modifier.padding(20.dp)
+          .fillMaxWidth()
           .widthIn(max = 440.dp)
           .border(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f), RoundedCornerShape(26.dp))
-          .clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null
-          ) {}
+          .pointerInput(Unit) { detectTapGestures {} }
           .testTag("reauth_delete_dialog")
     ) {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(20.dp)) {

@@ -1,6 +1,9 @@
 # Google Play Data Safety Form — Vizyon Music (`com.vizyon.music`)
 
-This guide maps **Vizyon Music**'s exact runtime behavior, permissions, and Firebase/device storage architecture to the Google Play Console **Data safety** questionnaire so it can be submitted directly and reviewed alongside the GitHub repository.
+**App Version:** `2.9.3` (`versionCode` `8`)  
+**Updated:** December 6, 2026
+
+This guide maps **Vizyon Music**'s exact runtime behavior, permissions, Firebase architecture, and **Google AdMob (`AD_ID` + UMP)** integration to the Google Play Console **Data safety** questionnaire.
 
 ---
 
@@ -8,14 +11,15 @@ This guide maps **Vizyon Music**'s exact runtime behavior, permissions, and Fire
 
 | Play Console Question | Answer | Notes |
 |---|---|---|
-| Does your app collect or share any of the required user data types? | **Yes** (only when user creates/uses social/cloud features) | Local-only playback works without login; Google Sign-In & Firestore sync are optional. |
-| Is all of the user data collected by your app encrypted in transit? | **Yes** | All network calls (Firebase Auth, Cloud Firestore, YouTube Data API v3, iTunes Search API, LRCLIB) use **HTTPS / TLS**. |
-| Do you provide a way for users to request that their data is deleted? | **Yes** | In-app **Hesabı Kalıcı Sil** flow (`Profile Settings -> AccountDeletionSecurityWall`) wipes Firebase Auth user + Firestore profile, posts, stories, DMs, requests, notifications, and local Room/DataStore state. |
-| Independent security review? | **No** (Optional) | No third-party ad/analytics tracking SDKs are bundled. |
+| Does your app collect or share any of the required user data types? | **Yes** | Required for optional Google/social features and Google AdMob ad serving. |
+| Is all of the user data collected by your app encrypted in transit? | **Yes** | All network calls (Firebase, Google AdMob / UMP, YouTube Data API v3, iTunes Search API, LRCLIB) use **HTTPS / TLS**. |
+| Do you provide a way for users to request that their data is deleted? | **Yes** | In-app **Hesabı Kalıcı Sil** flow (`Profile Settings -> AccountDeletionSecurityWall`, completes within ~5 seconds) + hosted `/account-deletion` web page wipes Firebase Auth user + Firestore profile, posts, stories, DMs, requests, notifications, and local Room/DataStore state. |
+| Does your app use Advertising ID (`AD_ID`)? | **Yes** | Used by Google Mobile Ads SDK (`com.google.android.gms:play-services-ads`) for Native & Interstitial ad serving, frequency capping, and invalid-traffic prevention. |
+| Does your app contain ads? | **Yes** | Social Feed Native Advanced cards (every 5 posts) & Interstitial ads (every 5 track changes, with YouTube playback paused). |
 
 ---
 
-## 2. Data Types Collected (Play Console Categories)
+## 2. Data Types Collected / Shared (Play Console Categories)
 
 ### A. Personal Info
 - **Name** (Görünen Ad & `@handle`) — **Optional** (user-entered during onboarding or Profile Edit).
@@ -42,14 +46,19 @@ This guide maps **Vizyon Music**'s exact runtime behavior, permissions, and Fire
   - *Purpose:* App functionality & social interaction.
   - Users can delete individual messages, entire chat threads, or their own posts/stories at any time.
 
-### E. App Activity & User-Generated Moderation Data
+### E. App Activity & App Info / Performance (Includes AdMob SDK)
 - **In-app search history / Recent tracks / Favorites / Playlists** — Stored locally in Room/DataStore and optionally synced to Firestore when signed in.
 - **Blocked users list & User safety reports** — Used strictly for safety, abuse prevention, and user-controlled moderation.
+- **App interactions, Crash logs & Diagnostics (Google AdMob SDK):**
+  - *Collected & Shared (SDK):* Ad impression/click interactions and SDK performance diagnostics.
+  - *Purposes:* Advertising or marketing, Analytics, Fraud prevention, security, and compliance.
 
-### F. Device or Other IDs (Optional Push Delivery)
+### F. Device or Other IDs (AdMob `AD_ID` + Optional FCM Token)
+- **Advertising ID (`AD_ID`):**
+  - *Collected & Shared:* Automatically handled by Google Mobile Ads SDK (`com.google.android.gms.permission.AD_ID`), subject to user consent via **Google UMP** in EEA/UK/applicable regions.
+  - *Purposes:* Advertising or marketing, Analytics, Fraud prevention, security, and compliance.
 - **Firebase Cloud Messaging (FCM) Registration Token** (`fcmToken`) — **Optional** (only stored when signed in and **Anlık Bildirimler** + `POST_NOTIFICATIONS` are enabled).
-  - *Purpose:* App functionality (delivering background and closed-app direct message, follow, like, comment, story, and request alerts via high-priority Data-Only FCM rendered locally with `NotificationCompat.MessagingStyle`, including notification shade inline **Yanıtla** and **✓✓ Okundu İşaretle** actions).
-  - *Wake Signal (`/wake`):* When `FCM_WORKER_WAKE_URL` is configured, writing a notification triggers a throttled non-PII HTTP `GET /wake` ping containing zero user identifiers or message content.
+  - *Purpose:* App functionality (high-priority Data-Only FCM delivery with inline **Yanıtla** and **✓✓ Okundu İşaretle**).
   - *Lifecycle:* Automatically cleared on sign-out, push toggle disable, or **Hesabı Kalıcı Sil**.
 
 ---
@@ -58,19 +67,21 @@ This guide maps **Vizyon Music**'s exact runtime behavior, permissions, and Fire
 
 | Permission | Protection Level | When Requested | Purpose |
 |---|---|---|---|
-| `INTERNET`, `ACCESS_NETWORK_STATE` | Normal | Install-time | Music catalog, lyrics, video playback, optional cloud sync & FCM |
+| `INTERNET`, `ACCESS_NETWORK_STATE` | Normal | Install-time | Music catalog, lyrics, video playback, cloud sync, FCM & AdMob |
+| `com.google.android.gms.permission.AD_ID` | Normal | Install-time (via AdMob SDK) | Google AdMob ad serving, attribution & fraud prevention |
 | `POST_NOTIFICATIONS` | Runtime (API 33+) | On user toggle or notification setup | Delivers follow, like, comment, story, DM, and request alerts |
 | `RECORD_AUDIO` | Runtime | Only when tapping mic in DM thread | Records <=30s AAC voice messages with preview before send |
 
-**Foreground Services & Architecture (v2.9.1 / `versionCode` 6):**
-- **Zero persistent foreground services:** Vizyon Music does **not** use `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `RECEIVE_BOOT_COMPLETED`, or `WAKE_LOCK`. Live notifications run via Firestore snapshot listeners while the app is active and via event-driven high-priority Data-Only Firebase Cloud Messaging (`VizyonFirebaseMessagingService`) + explicit shade action receiver (`VizyonNotificationActionReceiver`) when backgrounded or closed.
+**Foreground Services & Architecture (v2.9.3 / `versionCode` 8):**
+- **Zero persistent foreground services:** Vizyon Music does **not** use `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `RECEIVE_BOOT_COMPLETED`, or `WAKE_LOCK`.
 
 **Removed / Never Requested Permissions:**
-- `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `RECEIVE_BOOT_COMPLETED`, `WAKE_LOCK`, `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO`, `ACCESS_FINE_LOCATION`, `CAMERA`, `com.google.android.gms.permission.AD_ID`.
+- `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `RECEIVE_BOOT_COMPLETED`, `WAKE_LOCK`, `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO`, `ACCESS_FINE_LOCATION`, `CAMERA`.
 
 ---
 
-## 4. Security Practices Implemented
-- **Vault Lock Protection:** Passcodes are hashed locally and in cloud backup using **SHA-256 + per-user cryptographic salt** (`PasscodeSecurityHelper`), never stored in plaintext. Updating an existing passcode requires verifying the current passcode, and locked sessions block background UI taps and Back navigation.
-- **No Ad SDKs / No Tracking / No Data Selling:** Zero advertising networks, zero cross-app tracking identifiers (`AD_ID`), and zero third-party data monetization.
-- **Age Gate (13+):** Enforced during onboarding before social & cloud features activate.
+## 4. Security & Policy Practices Implemented
+- **YouTube + AdMob Separation:** Video playback pauses before any Interstitial ad displays, and resumes cleanly upon dismissal; no ads overlay the YouTube IFrame video surface.
+- **Vault Lock Protection:** Passcodes are hashed using **SHA-256 + per-user cryptographic salt** (`PasscodeSecurityHelper`).
+- **Age Gate (13+) & UMP GDPR Consent:** 13+ age gate during onboarding plus Google UMP consent form and in-app **Reklam Gizlilik Tercihleri** controls.
+- **R8 Shrinking & Obfuscation:** Enabled in release builds (`isMinifyEnabled = true`, `isShrinkResources = true`).

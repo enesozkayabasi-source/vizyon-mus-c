@@ -9,6 +9,9 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.audio.StudioSoundEngine
+import com.example.data.local.AppearancePreferences
+import com.example.data.local.VizyonDatabase
 import com.example.notifications.FcmWorkerWakeHelper
 import com.example.notifications.VizyonNotificationHelper
 import com.example.security.PasscodeSecurityHelper
@@ -19,6 +22,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class VizyonApplication : Application(), ImageLoaderFactory {
@@ -37,6 +41,10 @@ class VizyonApplication : Application(), ImageLoaderFactory {
     FcmWorkerWakeHelper.initContext(this)
     VizyonNotificationHelper.ensureChannel(this)
     appScope.launch {
+      // Pre-warm DataStore, Room, and SoundPool off the main thread for fast cold launch
+      runCatching { AppearancePreferences(applicationContext).configFlow.first() }
+      runCatching { VizyonDatabase.getInstance(applicationContext) }
+      runCatching { StudioSoundEngine.warmup(applicationContext) }
       DevicePerfHelper.pruneLegacyCachesIfNeeded(applicationContext)
     }
   }

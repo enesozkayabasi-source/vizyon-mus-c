@@ -166,4 +166,13 @@ object VizyonChatHideHelper {
       return false
     }
   }
+
+  fun clearAllForUser(context: Context, uid: String) {
+    if (uid.isBlank()) return
+    synchronized(lock) {
+      stateByUid.remove(uid)
+      val prefs = context.applicationContext.getSharedPreferences("${PREF_NAME}_$uid", Context.MODE_PRIVATE)
+      prefs.edit().clear().commit()
+    }
+  }
 }

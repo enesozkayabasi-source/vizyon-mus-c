@@ -17,8 +17,22 @@ android {
     applicationId = "com.vizyon.music"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "2.9.1"
+    versionCode = 8
+    versionName = "2.9.3"
+
+    val resolvedAdMobAppId =
+      listOfNotNull(
+        System.getenv("ADMOB_APP_ID")?.trim(),
+        rootProject.file(".env")
+          .takeIf { it.exists() }
+          ?.readLines()
+          ?.firstOrNull { it.trim().startsWith("ADMOB_APP_ID=") }
+          ?.substringAfter("=")
+          ?.trim()
+          ?.removeSurrounding("\"")
+      ).firstOrNull { it.startsWith("ca-app-pub-") && it.contains('~') }
+        ?: "ca-app-pub-3940256099942544~3347511713"
+    manifestPlaceholders["ADMOB_APP_ID"] = resolvedAdMobAppId
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -44,7 +58,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -138,6 +153,8 @@ dependencies {
   implementation(libs.moshi.kotlin)
   // implementation(libs.newpipe.extractor)
   implementation(libs.okhttp)
+  implementation(libs.play.services.ads)
+  implementation(libs.user.messaging.platform)
   coreLibraryDesugaring(libs.desugar.jdk.libs)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)

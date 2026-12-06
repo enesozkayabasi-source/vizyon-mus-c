@@ -688,13 +688,14 @@ function renderLegalHtml({ title, subtitle, bodyHtml }) {
 function buildPrivacyHtml(supportEmail) {
   return renderLegalHtml({
     title: "Gizlilik Politikası / Privacy Policy",
-    subtitle: "Son güncelleme / Last updated: 28 Kasım 2026 • Sürüm 2.7.0 • Paket: com.vizyon.music",
+    subtitle: "Son güncelleme / Last updated: 6 Aralık 2026 • Sürüm 2.9.3 (8) • Paket: com.vizyon.music",
     bodyHtml: `
       <h2>1. Toplanan Veriler ve Amaçları / Data Collected</h2>
       <ul>
         <li><strong>Google Kimlik Bilgileri (İsteğe Bağlı):</strong> Bulut yedekleme ve sosyal özellikler için Google ile giriş yaptığınızda adınız, e-posta adresiniz ve profil fotoğrafınız Firebase Authentication ve Firestore üzerinde yalnızca hesabınızı çalıştırmak için işlenir.</li>
         <li><strong>Kullanıcı İçeriği:</strong> Oluşturduğunuz çalma listeleri, müzik hikayeleri, yorumlar ve birebir metin/sesli mesajlar yalnızca sosyal akış ve sohbet teslimatı için saklanır.</li>
         <li><strong>Cihaz Bildirim Anahtarı (FCM Token) ve Satır İçi Yanıt:</strong> Anlık bildirimleri açık tuttuğunuzda uygulama kapalıyken bildirim ulaştırmak için cihaz bildirim token'ı saklanır ve yüksek öncelikli Data-Only FCM iletilir; bildirim çubuğundan gönderilen yanıtlar veya okundu işaretlemeleri yalnızca kullanıcı etkileşimiyle hesabınız üzerinden eşitlenir. Bildirimleri kapattığınızda, çıkış yaptığınızda veya hesabınızı sildiğinizde token temizlenir.</li>
+        <li><strong>Reklam Hizmeti (Google AdMob &amp; <code>AD_ID</code>):</strong> Uygulama, Akış içinde yerel reklam kartları ve her 5 şarkı değişiminde oynatıcıyı duraklatarak gösterilen geçiş reklamları için Google AdMob SDK kullanır. AdMob; reklam sunumu, sıklık kontrolü ve dolandırıcılık önleme amacıyla cihaz reklam kimliğini (<code>AD_ID</code>) ve temel etkileşim/tanılama sinyallerini işleyebilir. AB/AEA/BK kullanıcılarına Google UMP rıza penceresi sunulur ve tercihler Profil → Hakkında &amp; Gizlilik bölümünden güncellenebilir.</li>
       </ul>
       <h2>2. Uygulama İzinleri / Permissions</h2>
       <ul>
@@ -702,10 +703,10 @@ function buildPrivacyHtml(supportEmail) {
         <li><strong>Mikrofon (<code>RECORD_AUDIO</code>):</strong> Yalnızca sohbette Sesli Mesaj kaydetmeye bastığınızda çalışır; kayıt en fazla 30 saniyedir ve onayınız olmadan gönderilmez.</li>
         <li><strong>Bildirimler (<code>POST_NOTIFICATIONS</code>):</strong> Yalnızca takip, beğeni, yorum ve mesaj bildirimlerini göstermek için kullanılır; kalıcı arka plan senkronizasyon servisi veya otomatik başlatma izni kullanılmaz.</li>
       </ul>
-      <h2>3. Veri Paylaşımı ve Güvenlik / Data Sharing & Security</h2>
-      <p>Reklam SDK'sı, analitik takipçisi veya veri satışı yoktur. Tüm aktarım HTTPS/TLS üzerinden şifreli yapılır; stüdyo kasa şifresi SHA-256 + rastgele tuz ile özetlenir.</p>
-      <h2>4. Hesap ve Veri Silme / Account & Data Deletion</h2>
-      <p>Tüm verilerinizi uygulama içinden tek dokunuşla (<em>Profil → Ayarlar → Hesabı Kalıcı Sil</em>) veya <a href="/account-deletion">Hesap Silme Sayfası</a> üzerinden kalıcı olarak silebilirsiniz. İletişim: <a href="mailto:${escapeHtml(supportEmail)}">${escapeHtml(supportEmail)}</a>.</p>
+      <h2>3. Veri Paylaşımı ve Güvenlik / Data Sharing &amp; Security</h2>
+      <p>Kişisel verileriniz üçüncü taraflara satılmaz. Tüm ağ trafiği HTTPS/TLS üzerinden şifreli yapılır; stüdyo kasa şifresi SHA-256 + rastgele tuz ile özetlenir.</p>
+      <h2>4. Hesap ve Veri Silme / Account &amp; Data Deletion</h2>
+      <p>Tüm verilerinizi uygulama içinden tek dokunuşla (<em>Profil → Ayarlar → Hesabı Kalıcı Sil</em>, ~5 saniye içinde anında) veya <a href="/account-deletion">Hesap Silme Sayfası</a> üzerinden kalıcı olarak silebilirsiniz. İletişim: <a href="mailto:${escapeHtml(supportEmail)}">${escapeHtml(supportEmail)}</a>.</p>
     `
   });
 }
@@ -713,21 +714,21 @@ function buildPrivacyHtml(supportEmail) {
 function buildAccountDeletionHtml(supportEmail) {
   return renderLegalHtml({
     title: "Hesap ve Veri Silme / Account Deletion",
-    subtitle: "Vizyon Music (com.vizyon.music) kullanıcı verilerini kalıcı silme yönergesi",
+    subtitle: "Vizyon Music (com.vizyon.music • v2.9.2) kullanıcı verilerini kalıcı silme yönergesi",
     bodyHtml: `
       <h2>1. Uygulama İçinden Anında Kalıcı Silme (Önerilen)</h2>
       <ol>
         <li>Vizyon Music uygulamasını açın ve alt menüden <strong>Profil</strong> sekmesine geçin.</li>
         <li><strong>Profil Ayarları</strong> → <strong>Hesabı Kalıcı Sil</strong> ekranını açın.</li>
-        <li>Güvenlik için Google hesabınızla yeniden doğrulamayı onaylayın ve <strong>Hesabı ve Tüm Verileri Kalıcı Sil</strong> düğmesine dokunun.</li>
+        <li>Güvenlik için kasa/Google yeniden doğrulamasını onaylayın ve <strong>Hesabı ve Tüm Verileri Kalıcı Sil</strong> düğmesine dokunun. Bulut ve cihaz verileri ~5 saniye içinde kalıcı olarak temizlenir.</li>
       </ol>
       <h2>2. E-posta ile Silme Talebi / Web Request</h2>
       <p>Uygulamaya erişiminiz yoksa, kayıtlı Google e-posta adresinizden <strong>"Vizyon Music Hesap Silme Talebi"</strong> konu başlığıyla <a href="mailto:${escapeHtml(supportEmail)}">${escapeHtml(supportEmail)}</a> adresine e-posta gönderebilirsiniz. Talepler en geç 7 gün içinde işlenir.</p>
       <h2>3. Kalıcı Olarak Silinen Veriler / Deleted Data Scope</h2>
       <ul>
         <li>Özel ve herkese açık profil kaydınız, profil fotoğrafınız ve FCM bildirim token'ınız.</li>
-        <li>Favorileriniz, çalma listeleriniz, takip/takipçi listeleriniz, istekleriniz ve bildirim kutunuz.</li>
-        <li>Paylaştığınız hikayeler, akış gönderileriniz ve doğrudan sohbet mesajlarınız.</li>
+        <li>Favorileriniz, çalma listeleriniz, takip/takipçi listeleriniz, takip/mesaj istekleriniz ve bildirim kutunuz.</li>
+        <li>Paylaştığınız hikayeler, akış gönderileriniz, sanatçı hayran mesajlarınız ve doğrudan sohbet mesajlarınız (sesli mesajlar dahil).</li>
       </ul>
       <p>Silme işlemi sonrası bu verilerin hiçbiri sunucularda tutulmaz veya yedeklenmez.</p>
     `
@@ -830,6 +831,9 @@ function startHttpServer(telemetry, options = {}) {
       ? Number(options.port)
       : Number(process.env.PORT || 8080);
   const supportEmail = options.supportEmail || SUPPORT_EMAIL;
+  const appAdsTxt = (
+    options.appAdsTxt !== undefined ? String(options.appAdsTxt) : process.env.ADMOB_APP_ADS_TXT || ""
+  ).trim();
   const onWake = typeof options.onWake === "function" ? options.onWake : null;
 
   const server = http.createServer(async (req, res) => {
@@ -847,6 +851,14 @@ function startHttpServer(telemetry, options = {}) {
       }
     };
 
+    if (pathname === "/app-ads.txt") {
+      if (appAdsTxt) {
+        sendResponse(200, "text/plain; charset=utf-8", `${appAdsTxt}\n`);
+      } else {
+        sendResponse(404, "text/plain; charset=utf-8", "# ADMOB_APP_ADS_TXT is not configured yet.\n");
+      }
+      return;
+    }
     if (pathname === "/privacy" || pathname === "/privacy-policy") {
       sendResponse(200, "text/html; charset=utf-8", buildPrivacyHtml(supportEmail));
       return;

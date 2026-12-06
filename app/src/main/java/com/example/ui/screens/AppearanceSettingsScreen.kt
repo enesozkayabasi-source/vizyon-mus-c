@@ -126,6 +126,8 @@ fun AppearanceSettingsScreen(
   blockedUsers: List<BlockedUser> = emptyList(),
   onUnblockUser: (String) -> Unit = {},
   onOpenDataSafety: () -> Unit = {},
+  isAdPrivacyOptionsRequired: Boolean = false,
+  onOpenAdPrivacyOptions: () -> Unit = {},
   onDefaultStoryThemeChange: (StoryCardTheme) -> Unit = {},
   onChatBackgroundThemeChange: (ChatBackgroundTheme) -> Unit = {},
   onChatBubbleStyleChange: (ChatBubbleStyle) -> Unit = {},
@@ -133,6 +135,7 @@ fun AppearanceSettingsScreen(
   onResetChatWallpaper: () -> Unit = {},
   onUpdateFavoriteGenres: (List<String>) -> Unit = {},
   onOpenFollowLists: () -> Unit = {},
+  onOpenFollowingLists: () -> Unit = onOpenFollowLists,
   onSyncCloudBackupNow: () -> Unit = {},
   onRefreshFcmToken: () -> Unit = {},
   onSendTestNotification: () -> Unit = {},
@@ -196,6 +199,7 @@ fun AppearanceSettingsScreen(
             onOpenAboutPrivacy = { activeSubPage = ProfileSubPage.ABOUT_PRIVACY },
             onOpenSettings = { activeSubPage = ProfileSubPage.SETTINGS },
             onOpenFollowLists = onOpenFollowLists,
+            onOpenFollowingLists = onOpenFollowingLists,
             onPlayTrack = onPlayTrack,
             onShareTrackAsStory = onShareTrackAsStory
           )
@@ -229,6 +233,8 @@ fun AppearanceSettingsScreen(
             onOpenNotifications = onOpenNotifications,
             onUnblockUser = onUnblockUser,
             onOpenDataSafety = onOpenDataSafety,
+            isAdPrivacyOptionsRequired = isAdPrivacyOptionsRequired,
+            onOpenAdPrivacyOptions = onOpenAdPrivacyOptions,
             onRefreshFcmToken = onRefreshFcmToken,
             onSendTestNotification = onSendTestNotification,
             onNotifyMessage = onNotifyMessage
@@ -311,16 +317,17 @@ fun AppearanceSettingsScreen(
         handle = handle,
         firebaseEmail = firebaseEmail,
         isDeletingAccount = isDeletingAccount,
-        onDismiss = { showDeleteDialog = false },
+        onDismiss = { if (!isDeletingAccount) showDeleteDialog = false },
         onConfirmDelete = {
-          showDeleteDialog = false
           onDeleteAccount(
             false,
             {
+              showDeleteDialog = false
               reauthError = null
               showReauthDialog = true
             },
             {
+              showDeleteDialog = false
               credentialManager?.let { cm ->
                 scope.launch { clearCredentialStateSafely(cm) }
               }
@@ -388,6 +395,7 @@ private fun InstagramStyleProfileOverview(
   onOpenAboutPrivacy: () -> Unit,
   onOpenSettings: () -> Unit,
   onOpenFollowLists: () -> Unit,
+  onOpenFollowingLists: () -> Unit,
   onPlayTrack: (MusicTrack, List<MusicTrack>) -> Unit,
   onShareTrackAsStory: (MusicTrack) -> Unit
 ) {
@@ -507,12 +515,14 @@ private fun InstagramStyleProfileOverview(
               ProfileStatColumn(
                 count = followersCount.toString(),
                 label = "Takipçi",
-                onClick = onOpenFollowLists
+                onClick = onOpenFollowLists,
+                modifier = Modifier.testTag("profile_followers_stat_btn")
               )
               ProfileStatColumn(
                 count = followingCount.toString(),
                 label = "Takip",
-                onClick = onOpenFollowLists
+                onClick = onOpenFollowingLists,
+                modifier = Modifier.testTag("profile_following_stat_btn")
               )
             }
           }
@@ -617,12 +627,14 @@ private fun InstagramStyleProfileOverview(
 private fun ProfileStatColumn(
   count: String,
   label: String,
-  onClick: (() -> Unit)?
+  onClick: (() -> Unit)?,
+  modifier: Modifier = Modifier
 ) {
   Column(
     horizontalAlignment = Alignment.CenterHorizontally,
     modifier =
-      Modifier.defaultMinSize(minWidth = 56.dp, minHeight = 48.dp)
+      modifier
+        .defaultMinSize(minWidth = 56.dp, minHeight = 48.dp)
         .clip(RoundedCornerShape(12.dp))
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
         .padding(horizontal = 6.dp, vertical = 4.dp)

@@ -397,17 +397,11 @@ class ExampleRobolectricTest {
     composeTestRule.mainClock.advanceTimeBy(400L)
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("delete_account_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("delete_account_summary_list").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Tüm İkili Sohbetler ve Mesaj Geçmişi").assertIsDisplayed()
 
-    // Confirm button must stay disabled until BOTH ack checkbox & SİL keyword pass
-    composeTestRule.onNodeWithTag("confirm_delete_account_btn").assertIsNotEnabled()
-    composeTestRule.onNodeWithTag("delete_account_ack_checkbox").performScrollTo().performClick()
-    composeTestRule.onNodeWithTag("confirm_delete_account_btn").assertIsNotEnabled()
-
-    composeTestRule.onNodeWithTag("delete_account_confirm_input").performScrollTo().performTextInput("SİL")
-    composeTestRule.onNodeWithTag("confirm_delete_account_btn").assertIsEnabled()
-
-    // Confirm wipe -> resets cleanly back to 4-step Onboarding Setup Schema
-    composeTestRule.onNodeWithTag("confirm_delete_account_btn").performClick()
+    // Confirm button is immediately enabled once itemized summary is shown (no extra friction)
+    composeTestRule.onNodeWithTag("confirm_delete_account_btn").assertIsDisplayed().assertIsEnabled().performClick()
     composeTestRule.waitUntil(timeoutMillis = 5000L) {
       composeTestRule.onAllNodesWithTag("onboarding_screen").fetchSemanticsNodes().isNotEmpty()
     }

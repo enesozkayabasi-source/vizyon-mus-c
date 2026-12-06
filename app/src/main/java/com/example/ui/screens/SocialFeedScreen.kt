@@ -36,6 +36,8 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -46,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -94,8 +97,10 @@ import com.example.ui.components.StudioAvatar
 import com.example.ui.components.StudioCircleIconButton
 import com.example.ui.components.StudioGlassButton
 import com.example.ui.components.StudioRetryStatusCard
+import com.example.ads.VizyonNativeFeedAdCard
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.viewmodel.NotificationDeepLinkTarget
+import com.google.android.gms.ads.nativead.NativeAd
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,6 +141,8 @@ fun SocialFeedScreen(
   onRepostActivity: (ActivityFeedItem, String) -> Unit,
   onDeleteActivityPost: (ActivityFeedItem) -> Unit = {},
   onToggleFollowListener: (PublicProfile) -> Unit,
+  onRemoveFollower: (PublicProfile) -> Unit = {},
+  followerIds: Set<String> = emptySet(),
   onOpenDirectChat: (PublicProfile) -> Unit = {},
   onOpenDirectChatById: (String) -> Unit = {},
   onDeleteDirectChat: (String) -> Unit = {},
@@ -149,7 +156,8 @@ fun SocialFeedScreen(
   onOpenRequests: () -> Unit = {},
   onBlockUser: (userId: String, displayName: String, handle: String, photoUrl: String) -> Unit = { _, _, _, _ -> },
   onReportUser: (targetUserId: String, targetType: String, targetId: String, displayName: String) -> Unit = { _, _, _, _ -> },
-  onRetrySocialSync: () -> Unit = {}
+  onRetrySocialSync: () -> Unit = {},
+  nativeAds: List<NativeAd> = emptyList()
 ) {
   var selectedTab by remember { mutableStateOf(SocialFeedTab.ALL) }
   var userSearchQuery by remember { mutableStateOf("") }
@@ -159,9 +167,16 @@ fun SocialFeedScreen(
   var activeLikesTarget by remember { mutableStateOf<ActivityFeedItem?>(null) }
   var activeRepostTarget by remember { mutableStateOf<ActivityFeedItem?>(null) }
   var activeLongPressPost by remember { mutableStateOf<ActivityFeedItem?>(null) }
+  var pendingDeletePost by remember { mutableStateOf<ActivityFeedItem?>(null) }
   var storyStudioInitialTrack by remember { mutableStateOf<MusicTrack?>(null) }
   var showStoryStudio by remember { mutableStateOf(false) }
   var activeStoryForViewer by remember { mutableStateOf<MusicStoryItem?>(null) }
+
+  fun isOwnedByCurrentUser(itemUserId: String): Boolean {
+    if (itemUserId == "local") return true
+    if (currentUserId.isNullOrBlank() || itemUserId.isBlank()) return false
+    return itemUserId == currentUserId || sanitizeFirestoreId(itemUserId) == sanitizeFirestoreId(currentUserId)
+  }
 
   val followingIds =
     ((followingState as? UiState.Success)?.data ?: emptyList())
@@ -209,6 +224,7 @@ fun SocialFeedScreen(
           onConsumeDeepLink()
         } else if (publicListenersState is UiState.Success) {
           selectedTab = SocialFeedTab.LISTENERS
+          onNotifyMessage("Bu kullanıcı hesabını silmiş veya profili artık bulunamıyor.")
           onConsumeDeepLink()
         }
       }
@@ -573,7 +589,11 @@ fun SocialFeedScreen(
         is UiState.Success -> {
           val scopedItems =
             if (selectedTab == SocialFeedTab.FOLLOWING) {
-              activityFeedState.data.filter { it.userId in followingIds || it.userId == currentUserId }
+              activityFeedState.data.filter {
+                it.userId in followingIds ||
+                  (it.userId.isNotBlank() && sanitizeFirestoreId(it.userId) in followingIds) ||
+                  isOwnedByCurrentUser(it.userId)
+              }
             } else {
               activityFeedState.data
             }
@@ -610,59 +630,76 @@ fun SocialFeedScreen(
           } else {
             val uniqueFeedItems =
               items.distinctBy { it.id.ifBlank { "${it.userId}_${it.trackId}_${it.createdAt?.seconds ?: 0L}" } }
-            items(
-              items = uniqueFeedItems,
-              key = {
-                "${selectedTab.name}_${it.id.ifBlank { "${it.userId}_${it.trackId}_${it.createdAt?.seconds ?: 0L}" }}"
-              },
-              contentType = { "activity_post" }
-            ) { event ->
-              Box(
-                modifier =
-                  Modifier.animateItem(
-                    fadeInSpec = itemFadeIn,
-                    fadeOutSpec = itemFadeOut,
-                    placementSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy)
-                  )
+            uniqueFeedItems.forEachIndexed { index, event ->
+              val itemKey =
+                "${selectedTab.name}_${event.id.ifBlank { "${event.userId}_${event.trackId}_${event.createdAt?.seconds ?: 0L}_$index" }}"
+              item(
+                key = itemKey,
+                contentType = "activity_post"
               ) {
-                RichActivityPostCard(
-                  event = event,
-                  likedByMe = event.id in likedActivityIds,
-                  onOpenAuthorProfile = {
-                    val matched =
-                      allListeners.firstOrNull { it.userId == event.userId }
-                        ?: if (event.userId == currentUserId || event.userId == "local") selfPublicProfile
-                        else PublicProfile(
-                          id = event.userId,
-                          userId = event.userId,
-                          displayName = event.userName,
-                          handle = event.userHandle,
-                          photoUrl = event.userAvatarUrl,
-                          currentTrackTitle = event.trackTitle,
-                          currentArtistName = event.artistName,
-                          lastTrackId = event.trackId,
-                          lastTrackTitle = event.trackTitle,
-                          lastArtistId = event.artistId,
-                          lastArtistName = event.artistName,
-                          lastTrackArtworkUrl = event.albumArtUrl,
-                          lastTrackYoutubeId = event.youtubeVideoId
-                        )
-                    selectedListenerForSheet = matched
-                  },
-                  onPlayTrack = onPlayActivityTrack,
-                  onArtistClick = onArtistClick,
-                  onLike = { onLikeActivity(event) },
-                  onOpenComments = {
-                    onOpenComments(event)
-                    activeCommentsTarget = event
-                  },
-                  onOpenRepost = { activeRepostTarget = event },
-                  onOpenLikers = {
-                    onOpenLikes(event)
-                    activeLikesTarget = event
-                  },
-                  onLongPress = { activeLongPressPost = event }
-                )
+                Box(
+                  modifier =
+                    Modifier.animateItem(
+                      fadeInSpec = itemFadeIn,
+                      fadeOutSpec = itemFadeOut,
+                      placementSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy)
+                    )
+                ) {
+                  RichActivityPostCard(
+                    event = event,
+                    likedByMe = event.id in likedActivityIds,
+                    isAuthor = isOwnedByCurrentUser(event.userId),
+                    onOpenAuthorProfile = {
+                      val matched =
+                        allListeners.firstOrNull { it.userId == event.userId }
+                          ?: if (isOwnedByCurrentUser(event.userId)) selfPublicProfile
+                          else PublicProfile(
+                            id = event.userId,
+                            userId = event.userId,
+                            displayName = event.userName,
+                            handle = event.userHandle,
+                            photoUrl = event.userAvatarUrl,
+                            currentTrackTitle = event.trackTitle,
+                            currentArtistName = event.artistName,
+                            lastTrackId = event.trackId,
+                            lastTrackTitle = event.trackTitle,
+                            lastArtistId = event.artistId,
+                            lastArtistName = event.artistName,
+                            lastTrackArtworkUrl = event.albumArtUrl,
+                            lastTrackYoutubeId = event.youtubeVideoId
+                          )
+                      selectedListenerForSheet = matched
+                    },
+                    onPlayTrack = onPlayActivityTrack,
+                    onArtistClick = onArtistClick,
+                    onLike = { onLikeActivity(event) },
+                    onOpenComments = {
+                      onOpenComments(event)
+                      activeCommentsTarget = event
+                    },
+                    onOpenRepost = { activeRepostTarget = event },
+                    onOpenLikers = {
+                      onOpenLikes(event)
+                      activeLikesTarget = event
+                    },
+                    onLongPress = { activeLongPressPost = event },
+                    onMoreClick = { activeLongPressPost = event },
+                    onDeleteClick =
+                      if (isOwnedByCurrentUser(event.userId)) {
+                        { pendingDeletePost = event }
+                      } else null
+                  )
+                }
+              }
+              if ((index + 1) % 5 == 0 && nativeAds.isNotEmpty()) {
+                val adSlot = ((index + 1) / 5 - 1) % nativeAds.size
+                val nativeAd = nativeAds[adSlot]
+                item(
+                  key = "${selectedTab.name}_native_ad_$index",
+                  contentType = "native_ad"
+                ) {
+                  VizyonNativeFeedAdCard(nativeAd = nativeAd)
+                }
               }
             }
           }
@@ -760,10 +797,12 @@ fun SocialFeedScreen(
       isSelf = isSelf,
       isFollowing = person.userId in followingIds || safePersonId in followingIds,
       isFollowRequestPending = isFollowPending,
+      isFollowerOfMe = !isSelf && (person.userId in followerIds || safePersonId in followerIds),
       recentPosts = recentPosts,
       selfRecentTracks = selfRecentTracks,
       onDismiss = { selectedListenerForSheet = null },
       onToggleFollow = { onToggleFollowListener(person) },
+      onRemoveFollower = { onRemoveFollower(person) },
       onPlayActivityTrack = onPlayActivityTrack,
       onCreateStoryFromTrack = { tr ->
         selectedListenerForSheet = null
@@ -807,7 +846,7 @@ fun SocialFeedScreen(
   // Dialog 5: Fullscreen Story Viewer
   activeStoryForViewer?.let { story ->
     val storyGroups = remember(activeStories) { groupStoriesByUser(activeStories) }
-    val isAuthor = story.userId == "local" || (!currentUserId.isNullOrBlank() && story.userId == currentUserId)
+    val isAuthor = isOwnedByCurrentUser(story.userId)
     val resolveAuthorProfile: (MusicStoryItem) -> PublicProfile = { item ->
       allListeners.firstOrNull { it.userId == item.userId }
         ?: PublicProfile(
@@ -855,9 +894,9 @@ fun SocialFeedScreen(
     )
   }
 
-  // Modal Sheet 6: Long-Press Post Action Sheet (Delete owned post / Comments / Repost)
+  // Modal Sheet 6: Post Action Sheet (Delete owned post / Comments / Repost)
   activeLongPressPost?.let { post ->
-    val isAuthor = post.userId == "local" || (!currentUserId.isNullOrBlank() && post.userId == currentUserId)
+    val isAuthor = isOwnedByCurrentUser(post.userId)
     ModalBottomSheet(
       onDismissRequest = { activeLongPressPost = null },
       containerColor = MaterialTheme.colorScheme.surface,
@@ -989,5 +1028,36 @@ fun SocialFeedScreen(
         }
       }
     }
+  }
+
+  pendingDeletePost?.let { postToDelete ->
+    AlertDialog(
+      onDismissRequest = { pendingDeletePost = null },
+      title = { Text("Gönderiyi Sil", fontWeight = FontWeight.Bold) },
+      text = {
+        Text("Bu paylaşım akıştan ve profil geçmişinden kalıcı olarak kaldırılacak. Devam etmek istiyor musun?")
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            onDeleteActivityPost(postToDelete)
+            pendingDeletePost = null
+          },
+          colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+          modifier = Modifier.testTag("confirm_delete_post_btn")
+        ) {
+          Text("Sil", fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { pendingDeletePost = null },
+          modifier = Modifier.testTag("cancel_delete_post_btn")
+        ) {
+          Text("Vazgeç")
+        }
+      },
+      modifier = Modifier.testTag("confirm_delete_post_dialog")
+    )
   }
 }

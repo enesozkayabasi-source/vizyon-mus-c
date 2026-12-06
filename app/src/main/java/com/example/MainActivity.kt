@@ -1,7 +1,9 @@
 package com.example
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -29,7 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.audio.StudioSoundEngine
+import com.example.ads.VizyonAdMobManager
 import com.example.data.firebase.VizyonFirestoreRepository
 import com.example.data.local.AppearancePreferences
 import com.example.data.local.VizyonDatabase
@@ -67,7 +69,9 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 class MainActivity : ComponentActivity() {
   private var pendingLaunchIntent by mutableStateOf<Intent?>(null)
 
+  @SuppressLint("SourceLockedOrientationActivity")
   override fun onCreate(savedInstanceState: Bundle?) {
+    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     super.onCreate(savedInstanceState)
     pendingLaunchIntent = intent
     if (FirebaseApp.getApps(applicationContext).isEmpty()) {
@@ -75,14 +79,22 @@ class MainActivity : ComponentActivity() {
     }
     FcmWorkerWakeHelper.initContext(applicationContext)
     VizyonNotificationHelper.ensureChannel(applicationContext)
-    StudioSoundEngine.warmup(applicationContext)
     enableEdgeToEdge()
+    VizyonAdMobManager.gatherConsentAndInitialize(this)
     setContent {
       VizyonMusicAppRoot(
         launchIntent = pendingLaunchIntent,
         onLaunchIntentConsumed = { pendingLaunchIntent = null }
       )
     }
+  }
+
+  @SuppressLint("SourceLockedOrientationActivity")
+  override fun onResume() {
+    if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+      requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+    super.onResume()
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -267,7 +279,7 @@ fun VizyonMusicAppRoot(
 
       Crossfade(
         targetState = rootRoute,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = tween(durationMillis = 120),
         label = "app_root_route"
       ) { route ->
         when (route) {
@@ -277,7 +289,9 @@ fun VizyonMusicAppRoot(
           AppRootRoute.ONBOARDING -> {
             OnboardingScreen(
               initialDisplayName = currentUser?.displayName.orEmpty(),
-              initialAvatarPath = activeAppearance.cloudAvatarDataUrl.ifBlank { activeAppearance.localAvatarPath },
+              initialAvatarPath = activeAppearance.cloudAvatarDataUrl.ifBlank {
+                currentUser?.photoUrl?.toString().orEmpty().ifBlank { activeAppearance.localAvatarPath }
+              },
               isSignedInWithGoogle = !uid.isNullOrBlank(),
               initialThemeMode = activeAppearance.themeMode,
               initialAccentPalette = activeAppearance.accentPalette,

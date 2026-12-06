@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -70,6 +71,8 @@ fun ListenerProfileSheet(
   onOpenChat: () -> Unit = {},
   onOpenFollowLists: () -> Unit = {},
   isFollowRequestPending: Boolean = false,
+  isFollowerOfMe: Boolean = false,
+  onRemoveFollower: () -> Unit = {},
   onBlockUser: () -> Unit = {},
   onReportUser: () -> Unit = {}
 ) {
@@ -222,8 +225,20 @@ fun ListenerProfileSheet(
                 StudioFollowToggleButton(
                   isFollowing = isFollowing,
                   isPending = isFollowRequestPending,
+                  followingLabel = "Takibi Bırak",
                   onClick = onToggleFollow,
                   modifier = Modifier.weight(1f).testTag("profile_sheet_follow_btn")
+                )
+              }
+              if (isFollowerOfMe) {
+                StudioGlassButton(
+                  text = "Takipten Çıkart",
+                  icon = Icons.Rounded.PersonRemove,
+                  onClick = onRemoveFollower,
+                  tintColor = MaterialTheme.colorScheme.error,
+                  borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.48f),
+                  containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f),
+                  modifier = Modifier.fillMaxWidth().testTag("profile_sheet_remove_follower_btn")
                 )
               }
               Row(

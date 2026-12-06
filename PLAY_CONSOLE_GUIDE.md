@@ -1,135 +1,120 @@
-# Vizyon Music — Google Play Console & 7/24 Ücretsiz Bildirim Kurulum Rehberi
+# Vizyon Music — Google Play Console & AdMob Yayın Paketi (`v2.9.3` / `versionCode 8`)
 
-Bu dosya, **Google Play Console** başvuru formlarında ve **ücretsiz (0 TL)** kalıcı FCM push sunucusu kurulumunda sana kalan adımları en aza indirmek için hazırlandı. Aşağıdaki metinleri doğrudan kopyalayıp yapıştırabilirsin.
+Bu dosya; **Google Play Console** inceleme sürecinde gereken tüm beyanları, **AdMob kurulum adımlarını**, mağaza giriş metinlerini, `R8 mapping` / `.aab` çıktı adımlarını ve 7/24 ücretsiz bildirim + gizlilik + `app-ads.txt` sunucu kurulumunu tek pakette sunar.
 
 ---
 
-## 1. Uygulama Kimliği ve Sürüm Bilgileri (Otomatik Güncellendi)
-- **Uygulama Adı (`app_name`)**: `Vizyon Music`
+## 1. Uygulama Kimliği, Sürüm ve Teknik Uyumluluk
+- **Uygulama Adı (`app_name`)**: `Vizyon Music` (12 karakter, 30 karakter sınırının altında)
 - **Paket Adı (`applicationId`)**: `com.vizyon.music`
-- **Sürüm Kodu (`versionCode`)**: `6`
-- **Sürüm Adı (`versionName`)**: `2.9.1`
-- **Min / Target SDK**: `24` / `36`
-- **Donanım Özelliği (`RECORD_AUDIO`)**: `required="false"` olarak işaretlendi; mikrofonsuz cihazlar da Play Store'da uygulamayı indirebilir.
-- **Auto Backup (`backup_rules.xml` & `data_extraction_rules.xml`)**: Cihaza özel bildirim geçmişi, FCM token senkron bayrakları ve cihaz donanımına özgü performans tercihleri (`vizyon_perf_prefs.xml`) yedekten hariç tutuldu.
-- **Mağaza İçi Veri Güvenliği & Gizlilik Uyumu**: Uygulama içi `DataSafetyModalSheet`, `PRIVACY_POLICY.md` ve `DATA_SAFETY.md` `v2.9.1` (`versionCode` 6) sürümüyle güncellendi.
+- **Sürüm Kodu (`versionCode`)**: `8`
+- **Sürüm Adı (`versionName`)**: `2.9.3`
+- **Min / Target / Compile SDK**: `24` / `36` / `36`
+- **Yönelim Kilidi (Portrait-Only)**: Tüm telefon, katlanabilir ve tablet ekranlarda dikey (`portrait`) mod kilitlidir.
+- **Google AdMob & UMP Rıza Sistemi**:
+  - **Akış İçi Özel Native Kart**: Sosyal Akış (`Akış` ve `Takip`) içinde her 5 gönderide bir tema renkleriyle uyumlu cam tasarımlı `NativeAdView` kartı görünür (`Reklam` rozeti + `AdChoices` + `MediaView` zorunluluklarıyla %100 uyumlu).
+  - **5 Şarkıda Bir Geçiş Reklamı**: 5. parça değişiminde YouTube oynatıcısı duraklatılır, AdMob Geçiş Reklamı gösterilir ve reklam kapatılınca seçilen şarkı kaldığı yerden/hedef formda çalmaya devam eder.
+  - **UMP (GDPR)**: Avrupa/EEA/BK bölgelerinde rıza formu açılır ve Profil -> Hakkında & Gizlilik altında *Reklam Gizlilik Tercihleri* sunulur.
+- **R8 Kod Küçültme & Kaynak Sıkıştırma**: `release` derlemelerinde `isMinifyEnabled = true` ve `isShrinkResources = true` aktiftir.
+- **Reklam Kimliği (`AD_ID`)**: AdMob SDK gereği manifest içinde etkindir (`Play Console -> Advertising ID` formunda **Yes** olarak beyan edilmelidir).
 
 ---
 
-## 2. 7/24 Ücretsiz Push Bildirim Sunucusu + Gizlilik Sayfaları (Tek Seferlik ~3 Dakika)
+## 2. AdMob ID'lerini Bulma, Secrets Girişi ve `app-ads.txt` (Adım Adım)
 
-`fcm-worker/` klasörü artık tek bir Docker servisi içinde hem **uygulama kapalıyken anlık FCM HTTP v1 push bildirimlerini**, hem de Play Console'un zorunlu tuttuğu **HTTPS Gizlilik Politikası (`/privacy`) ve Hesap Silme (`/account-deletion`)** sayfalarını sunar.
+### Adım A — `ADMOB_APP_ID` Bulma
+1. [admob.google.com](https://admob.google.com) -> **Sol Menü → Uygulamalar → Uygulama Ekle** -> **Android** -> henüz mağazada yayınlamadıysan **Hayır** -> Adı: `Vizyon Music`.
+2. Çıkan ekrandaki (veya **Sol Menü → Uygulamalar → Tüm uygulamaları görüntüle → Vizyon Music → Uygulama ayarları** altındaki) **`~` işaretli** kodu kopyala:
+   - Örnek: `ca-app-pub-1234567890123456~9876543210` -> Bu senin **`ADMOB_APP_ID`** değerin.
 
-### A) Render (Önerilen Ücretsiz Docker Web Service) veya Hugging Face Spaces Kurulumu
-1. Bu depoyu GitHub hesabına gönder (veya `fcm-worker/` klasörünü Render'a bağla).
-   - **ÖNEMLİ**: `serviceAccountKey.json` dosyasını ASLA Git'e ekleme! Render üzerinde **Environment Variables** bölümünden vereceksin.
-2. [Render](https://render.com) -> **New +** -> **Web Service** (veya **Blueprint** ile `fcm-worker/render.yaml`):
-   - **Root Directory**: `fcm-worker`
-   - **Runtime**: `Docker`
-   - **Instance Type**: `Free`
-   - **Health Check Path**: `/health`
-3. Render **Environment Variables** (Ortam Değişkenleri) kısmına aşağıdakileri ekle:
-   - `FIREBASE_SERVICE_ACCOUNT_JSON`: Firebase Console -> Project Settings -> Service Accounts -> *Generate new private key* ile indirdiğin JSON içeriğinin tamamını yapıştır.
-   - `PRIVACY_CONTACT_EMAIL`: `enesozkayabasi@gmail.com`
-   - `FIRESTORE_DATABASE_ID`: `ai-studio-android-vizyonmu-95f9d1d0-40a5-423e-9c63-5985bfe0fd3c`
-4. Servis ayağa kalkınca sana `https://vizyon-music-fcm-worker.onrender.com` benzeri bir HTTPS URL verecek.
-   - **Render Free Uyku Önleme (Önerilen — 0 TL)**: Render Free planı 15 dakika trafik almazsa uyku moduna geçer. [UptimeRobot](https://uptimerobot.com) veya [cron-job.org](https://cron-job.org) üzerinden her **5 dakikada bir** `https://<SENIN-URL>/wake` (veya `/health`) adresine ücretsiz HTTP GET ping atarak servisi 7/24 uyanık tut ve olası bekleyen bildirimleri otomatik süpür.
-   - **Anlık Uyandırma (`FCM_WORKER_WAKE_URL` — İsteğe Bağlı)**: AI Studio Secrets panelinde `FCM_WORKER_WAKE_URL` anahtarına Render URL adresini eklersen, uygulama mesaj gönderdiği anda worker'ı `/wake` üzerinden hemen tetikler.
+### Adım B — 2 Reklam Birimi ID'sini Bulma
+**Sol Menü → Uygulamalar → Vizyon Music → Reklam birimleri → Reklam birimi ekle** kısmından şu ikisini oluştur:
+1. **Yerel gelişmiş (`Native advanced`)** -> Adı: `Akış İçi Kart` -> Oluştur -> **`/` işaretli** kodu kopyala -> **`ADMOB_NATIVE_AD_UNIT_ID`**
+2. **Geçiş (`Interstitial`)** -> Adı: `5 Şarkı Geçişi` -> Oluştur -> **`/` işaretli** kodu kopyala -> **`ADMOB_INTERSTITIAL_AD_UNIT_ID`**
 
-### B) Firestore İndekslerini Tek Seferlik Oluşturma
-Dual bildirim sorgusu (`sent == false` ve eski APK uyumluluğu için `read == false`) collectionGroup indeksleri gerektirir. İlk çalışmada terminalde (veya Render loglarında) `FAILED_PRECONDITION: The query requires an index` linki çıkarsa o linke 1 kez tıklayıp **Create Index** de; ya da yerel bilgisayarında tek komutla yükle:
-```bash
-firebase deploy --only firestore:indexes --project gen-lang-client-0103909720
-```
+### Adım C — AI Studio Secrets & `.env` Girişi
+- AI Studio **Secrets** paneline (ve yerel `.aab` derlerken proje kökündeki `.env` dosyasına) şu 3 anahtarı gir:
+  - `ADMOB_APP_ID=...` (`~` işaretli olan)
+  - `ADMOB_NATIVE_AD_UNIT_ID=...` (`/` işaretli Yerel Gelişmiş ID)
+  - `ADMOB_INTERSTITIAL_AD_UNIT_ID=...` (`/` işaretli Geçiş ID)
+*(Not: `BuildConfig.DEBUG` derlemelerinde uygulama güvenlik gereği otomatik Google Test ID'lerini kullanır; canlı ID'ler yalnızca Release `.aab`/APK derlemelerinde devreye girer.)*
+
+### Adım D — `app-ads.txt` ve GDPR Rıza Mesajı
+1. `admob.google.com` -> **Uygulamalar → Tüm uygulamaları görüntüle → `app-ads.txt`** sekmesi -> **"app-ads.txt dosyasını nasıl kurarsınız?"** kısmındaki satırı kopyala (`google.com, pub-..., DIRECT, f08c47fec0942fa0`).
+2. Render'daki `fcm-worker` servisinin **Environment** sekmesinde `ADMOB_APP_ADS_TXT` değişkenine bu satırı yapıştır (`https://<SENIN-RENDER-URL>/app-ads.txt` otomatik yayınlanır).
+3. Play Console -> **Store settings (Mağaza ayarları) -> Website** kutusuna `https://<SENIN-RENDER-URL>` adresini yaz.
+4. `admob.google.com` -> **Gizlilik ve mesajlaşma → Avrupa yönetmelikleri (GDPR) → Oluştur** diyerek `Vizyon Music` için rıza mesajını yayınla (Gizlilik URL'si: `https://<SENIN-RENDER-URL>/privacy`).
 
 ---
 
-## 3. Google Play Console Mağaza Girişi (Kopyala & Yapıştır)
+## 3. 7/24 Ücretsiz Push Sunucusu + Yasal Sayfalar (`fcm-worker`)
 
-### Kısa Açıklama (En fazla 80 karakter — Türkçe)
+Render (**Root Directory**: `fcm-worker`, **Runtime**: `Docker`, **Free**) Environment Variables:
+- `FIREBASE_SERVICE_ACCOUNT_JSON`: Firebase Console -> Service Accounts -> Generate new private key JSON'ı
+- `PRIVACY_CONTACT_EMAIL`: `enesozkayabasi@gmail.com`
+- `FIRESTORE_DATABASE_ID`: `ai-studio-android-vizyonmu-95f9d1d0-40a5-423e-9c63-5985bfe0fd3c`
+- `ADMOB_APP_ADS_TXT`: AdMob panelinden aldığın `app-ads.txt` satırı
+
+Sunulan uç noktalar: `/privacy`, `/account-deletion`, `/terms`, `/app-ads.txt`, `/wake`, `/health`.
+
+---
+
+## 4. Google Play Console Mağaza Girişi (Kopyala & Yapıştır)
+
+### Kısa Açıklama (`tr-TR`, maks. 80 karakter)
 ```text
 Keşfet, paylaş, dinle: Senkron şarkı sözleri, müzik hikayeleri ve anlık sohbet.
 ```
 
-### Tam Açıklama (Türkçe)
+### Tam Açıklama (`tr-TR`)
 ```text
-Vizyon Music; Türkçe ve global müzik keşfini, senkronize şarkı sözlerini, Instagram tarzı çoklu müzik hikayelerini, kişiselleştirilmiş zevk motorunu ve dinleyiciler arası güvenli anlık sohbeti tek bir modern stüdyoda birleştirir.
+Vizyon Music; Türkçe ve global müzik keşfini, senkronize şarkı sözlerini, çoklu müzik hikayelerini, kişiselleştirilmiş zevk motorunu ve dinleyiciler arası güvenli anlık sohbeti tek bir hızlı stüdyoda birleştirir.
 
 Öne Çıkan Özellikler:
 • Keşfet ve Ara: iTunes müzik kataloğu ve resmi YouTube IFrame oynatıcı entegrasyonu ile sevdiğin parçaları ve sanatçıları keşfet.
-• Kişiselleştirilmiş Zevk Motoru: Ayarlar'daki müzik türü tercihlerin ile dinleme geçmişin harmanlanarak sana özel saatlik Keşfet akışı oluşturulur.
+• Kesintisiz Mini Video Oynatıcı: Sohbet ederken veya gezinirken mini oynatıcıdaki İleri/Oynat kontrollerini tam ekrana geçmeden kompakt formda kullan.
+• Kişiselleştirilmiş Zevk Motoru: Tür tercihlerin ve dinleme geçmişin harmanlanarak sana özel Keşfet akışı oluşturulur.
 • Gerçek Zamanlı Şarkı Sözleri: Dinlediğin parçayla eşzamanlı akan senkron şarkı sözlerini takip et.
-• Çoklu Müzik Hikayeleri: Favori parçalarını 24 saatlik görsel hikaye kartları olarak paylaş; süreyle otomatik akan ve ekrana dokunarak geçilen çoklu hikaye deneyimini yaşa.
-• Kitaplık & Dinleme Geçmişi: Favorilerin, çalma listelerin, takip ettiğin sanatçılar ve tam dinleme geçmişin tek ekranda.
-• Birebir Sohbet & Güvenlik: Dinleyicilerle parça öner, metin veya sesli mesaj gönder. Yanlış mesajları "Herkes için sil" ile geri çek, sohbetleri kaydırarak engelle veya şikayet et.
-• İnce Bildirim Paneli & Satır İçi Yanıt: Tek dokunuşla okundu işaretleme, satır içi hızlı yanıt ve bildirim çubuğundan doğrudan iletişim.
-• Güvenlik Kasası & Bulut Yedeği: SHA-256 şifreli kilit mekanizması, AMOLED koyu mod ve Google hesabınla korunan tercihler.
+• Çoklu Müzik Hikayeleri: Favori parçalarını 24 saatlik görsel hikaye kartları olarak paylaş ve topluluk akışında etkileşim kur.
+• Kitaplık & Bulut Yedeği: Favorilerin, çalma listelerin ve dinleme geçmişin isteğe bağlı Google hesabınla senkronize edilir.
+• Birebir Sohbet & Güvenlik: Metin, şarkı veya <=30 sn sesli mesaj gönder. Mesajları herkes için sil, kullanıcıları tek dokunuşla engelle veya şikayet et.
 ```
 
-### Short Description (English, max 80 chars)
+### Sürüm Notları (`v2.9.3` / `versionCode 8` — `tr-TR` & `en-US`)
 ```text
-Discover tracks, synced lyrics, multi-stories, personal taste, & listener chat.
+tr-TR:
+• Sosyal Akış içine tema ile uyumlu özel tasarımlı reklam kartları ve her 5 şarkı değişiminde oynatıcıyı duraklatarak açılan geçiş reklamı eklendi.
+• Google UMP (GDPR) gizlilik rıza yönetimi ve Reklam Gizlilik Tercihleri desteği eklendi.
+• Sürüm numarası ve Play Console Veri Güvenliği / app-ads.txt uyumluluğu güncellendi.
+
+en-US:
+• Added theme-matched custom Native Ad cards inside the Social Feed and a 5-track Interstitial ad flow that safely pauses playback.
+• Integrated Google UMP privacy consent and Ad Privacy Preferences.
+• Updated Data Safety disclosures and app-ads.txt hosting support.
 ```
 
 ---
 
-## 4. Play Console Politika & Beyan Cevapları
+## 5. Play Console Politika & App Content Beyanları (AdMob Güncel)
 
-### A) Gizlilik Politikası & Hesap Silme URL'leri
-Render servisin yayınlandıktan sonra (`https://<SENIN-URL>` yerine kendi adresini yaz):
-- **Privacy Policy URL (Gizlilik Politikası)**: `https://<SENIN-URL>/privacy`
-- **Account Deletion URL (Hesap Silme Sayfası)**: `https://<SENIN-URL>/account-deletion`
-- **Geliştirici İletişim E-postası**: `enesozkayabasi@gmail.com`
-
-### B) Veri Güvenliği (Data Safety Form)
-Play Console -> App content -> Data safety bölümünde seçilecek cevaplar:
-- **Does your app collect or share any of the required user data types?** -> **Yes**
-- **Is all of the user data collected by your app encrypted in transit?** -> **Yes** (HTTPS / TLS)
-- **Do you provide a way for users to request that their data is deleted?** -> **Yes** (Uygulama içi Ayarlar -> Hesabı Kalıcı Sil + yukarıdaki Web Account Deletion URL)
-- **Toplanan Veri Türleri**:
-  1. **Personal info -> Name, Email address, User IDs**:
-     - Amaç: *App functionality, Account management* (Google ile Giriş, profil ve bulut yedeği)
-     - Kullanıcı seçimine bağlı mı?: Hesap oluşturma sırasında toplanır (Google Sign-In).
-     - Başka taraflarla paylaşılıyor mu?: **No** (Üçüncü taraflara satılmaz/paylaşılmaz).
-  2. **Photos and videos -> Photos**:
-     - Amaç: *App functionality* (Kullanıcının Fotoğraf Seçici ile seçtiği profil fotoğrafı).
-  3. **Audio -> Voice or sound recordings**:
-     - Amaç: *App functionality* (Yalnızca kullanıcı doğrudan sesli mesaj kaydetmeye basarsa kullanılır).
-  4. **Messages -> Other in-app messages**:
-     - Amaç: *App functionality* (Dinleyiciler arası doğrudan sohbet mesajları ve hikaye notları).
-  5. **Device or other IDs**:
-     - Amaç: *App functionality* (FCM anlık bildirim token'ı, yalnızca bildirim teslimi için).
-
-### C) İzin Beyanları (App Content -> Sensitive Permissions)
-- **Fotoğraf / Medya Erişimi (`READ_MEDIA_IMAGES` / `READ_EXTERNAL_STORAGE`)**:
-  - Uygulama **Android Photo Picker (`PickVisualMedia`)** kullanır; geniş depolama izni talep ETMEZ. Play Console'da galeri izni formu açılmaz.
-- **Mikrofon (`RECORD_AUDIO`)**:
-  - Yalnızca kullanıcı sohbet ekranında "Sesli Mesaj Kaydet" butonuna bastığında runtime izin istenir. Arka planda dinleme yapılmaz.
-- **Bildirim (`POST_NOTIFICATIONS`)**:
-  - Android 13+ cihazlarda yalnızca kullanıcı bildirim almak istediğinde runtime olarak istenir.
-
-### D) Uygulama Erişimi (App Access) & Yaş Sınırı (Content Rating)
-- **App Access**: Google Sign-In giriş ekranı bulunduğundan **"All or some functionality is restricted"** seçilip inceleme ekibi için bir test Google hesabı bilgisi verilebilir (veya misafir keşif akışı varsa not olarak belirtilebilir).
-- **Content Rating (IARC)**: Sosyal sohbet / kullanıcı içeriği (UGC) içerdiği için anket sırasında **"Users interact / share content"** -> **Yes** (Raporlama ve Engelleme mekanizması uygulama içinde mevcuttur) olarak işaretle; uygulama içi 13+ yaş doğrulaması vardır (`12+` / `Teen`).
-- **Reklamlar (Ads)**: Uygulama içinde reklam SDK'sı yoktur -> **"No, my app does not contain ads"**.
+- **Ads (Reklamlar)**: **Yes, my app contains ads**
+- **Advertising ID (`AD_ID`)**: **Yes** -> Amaçlar: *Advertising or marketing*, *Analytics*, *Fraud prevention, security, and compliance*
+- **Data Safety**: `DATA_SAFETY.md` dosyasıyla birebir uyumlu (*Name, Email, User IDs, Photos, Audio recordings, In-app messages, App interactions, Diagnostics, Device or other IDs [AD_ID + FCM]*)
+- **App Access (İnceleme Ekibi Talimatı)**:
+```text
+1. Guest / Local Mode: Launch the app, confirm age (13+), complete onboarding without Google Sign-In, and browse Discover, Search, YouTube IFrame playback, Lyrics, and Library immediately.
+2. Social & Cloud Features: Sign in with Google on Step 2 or Profil -> Google ile Bağlan using the provided test Google account.
+3. Ads Behavior: Native ads appear every 5 posts in Social Feed; Interstitial ads appear after 5 track switches with YouTube playback automatically paused until the ad closes.
+4. Safety & Account Deletion: Block/Report controls exist across posts, stories, profiles, and chats. Full permanent deletion is under Profil -> Ayarlar -> Hesabı Kalıcı Sil.
+```
+- **Content Rating (IARC)** & **Target Audience**: Hedef kitle `13+`, derecelendirme `12+ / Teen` (UGC + Engelle/Şikayet Et mevcut).
+- **İzinler**: `INTERNET`, `ACCESS_NETWORK_STATE`, `AD_ID`, `POST_NOTIFICATIONS` (API 33+), `RECORD_AUDIO` (isteğe bağlı donanım, sohbette mikrofona basınca istenir). Fotoğraf seçimi sıfır izinli Android Photo Picker ile yapılır.
 
 ---
 
-## 5. Yayın Öncesi AAB Alma ve Play Store Test Kanalı Kontrol Listesi
-Bilgisayarında imzalı Play Store paketi (`.aab`) üretmek için:
+## 6. İmzalı `.aab` ve `R8 mapping` Çıktısı Alma
 ```bash
 gradle :app:bundleRelease
 ```
-Çıktı dosyası: `app/build/outputs/bundle/release/app-release.aab` -> Google Play Console **Internal Testing** veya **Closed Testing** kanalına yükle.
-
-### Önerilen Sürüm Notları (`2.9.1 (6)` — tr-TR)
-```text
-• Yeni kullanıcı kayıtlarında anlık bulut profili ve keşfedilebilirlik aktivasyonu hızlandırıldı.
-• Doğrudan mesaj, şarkı paylaşımı ve mesaj istekleri tek seferde anlık teslim edilecek şekilde optimize edildi.
-• Bağlantı gecikmelerinde sonsuz yükleme ekranı yerine "Tekrar Dene" kurtarma kartları eklendi ve arayüz akıcılığı iyileştirildi.
-```
-
-### İnceleme Öncesi Son Kontrol
-1. **App Signing**: Play App Signing etkinse yalnızca yükleme anahtarın (`upload` alias) ile imzalanmış `.aab` yükle; kablo ile cihazına debug APK kurarken çakışma yaşamamak için eski debug kurulumunu kaldırıp temiz kurulum yap.
-2. **İzinler**: Yalnızca `INTERNET`, `ACCESS_NETWORK_STATE`, `POST_NOTIFICATIONS` (API 33+) ve `RECORD_AUDIO` (isteğe bağlı donanım) mevcuttur; ekstra izin beyanı gerekmez.
-3. **Veri Güvenliği & Uygulama Erişimi**: Test ekibi için geçerli bir Google test hesabı bilgisini *App access* bölümüne ekle ve *Data safety* formunu `DATA_SAFETY.md` ile uyumlu tut.
+- Çıktı: `app/build/outputs/bundle/release/app-release.aab`
+- R8 Deobfuscation dosyası: `app/build/outputs/mapping/release/`

@@ -44,6 +44,8 @@ kotlinxSerializationJson = "1.8.1"
 media3 = "1.6.1"
 desugarJdkLibs = "2.1.5"
 newpipeExtractor = "v0.27.1"
+playServicesAds = "25.0.0"
+userMessagingPlatform = "4.0.0"
 
 
 [libraries]
@@ -104,6 +106,8 @@ media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", versi
 media3-session = { group = "androidx.media3", name = "media3-session", version.ref = "media3" }
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibs" }
 newpipe-extractor = { group = "com.github.TeamNewPipe", name = "NewPipeExtractor", version.ref = "newpipeExtractor" }
+play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }
+user-messaging-platform = { group = "com.google.android.ump", name = "user-messaging-platform", version.ref = "userMessagingPlatform" }
 
 
 [plugins]
