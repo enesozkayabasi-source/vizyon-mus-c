@@ -1270,4 +1270,52 @@ class ComprehensiveFlowVerificationRobolectricTest {
       com.example.ads.VizyonAdUnitConfig.resolveInterstitialAdUnitId()
     )
   }
+
+  @Test
+  fun mergedManifest_retainsAdIdAndStripsPrivacySandboxAdServicesPermissions() {
+    @Suppress("DEPRECATION")
+    val pkgInfo =
+      app.packageManager.getPackageInfo(
+        app.packageName,
+        android.content.pm.PackageManager.GET_PERMISSIONS
+      )
+    val permissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
+    assertTrue(
+      "AdMob AD_ID permission must remain declared",
+      permissions.contains("com.google.android.gms.permission.AD_ID")
+    )
+    assertFalse(
+      "ACCESS_ADSERVICES_ATTRIBUTION should be removed to prevent MEASUREMENT_SERVICE onNullBinding",
+      permissions.contains("android.permission.ACCESS_ADSERVICES_ATTRIBUTION")
+    )
+    assertFalse(
+      "ACCESS_ADSERVICES_AD_ID should be removed",
+      permissions.contains("android.permission.ACCESS_ADSERVICES_AD_ID")
+    )
+    assertFalse(
+      "ACCESS_ADSERVICES_TOPICS should be removed",
+      permissions.contains("android.permission.ACCESS_ADSERVICES_TOPICS")
+    )
+  }
+
+  @Test
+  fun nativeFeedAdSlot_showsShimmerWhenLoading_andCollapsesWhenIdle() {
+    val isLoadingState = androidx.compose.runtime.mutableStateOf(true)
+    composeTestRule.setContent {
+      VizyonMusicTheme(appearance = AppAppearanceConfig()) {
+        com.example.ads.VizyonNativeFeedAdSlot(
+          nativeAd = null,
+          isLoading = isLoadingState.value
+        )
+      }
+    }
+    composeTestRule.onNodeWithTag("social_feed_native_ad_shimmer").assertIsDisplayed()
+
+    composeTestRule.runOnIdle { isLoadingState.value = false }
+    composeTestRule.waitForIdle()
+    assertEquals(
+      0,
+      composeTestRule.onAllNodesWithTag("social_feed_native_ad_shimmer").fetchSemanticsNodes().size
+    )
+  }
 }

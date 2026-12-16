@@ -2374,6 +2374,8 @@ class VizyonMainViewModel(
         } else {
           appContext?.let { VizyonAdMobManager.preloadInterstitial(it) }
         }
+      } else if (!adReadyChecker()) {
+        appContext?.let { VizyonAdMobManager.preloadInterstitial(it) }
       }
     }
     resolveVideoJob?.cancel()

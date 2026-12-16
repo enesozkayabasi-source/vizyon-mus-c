@@ -1,0 +1,140 @@
+name: Build Play Console Release AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      generate_keystore_once:
+        description: "Ilk kurulumda UPLOAD_KEYSTORE_BASE64 yoksa otomatik .jks olustur (Yalnizca Private repo'da kullanin!)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build-release-aab:
+    name: Build Signed Release AAB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK & licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Validate secrets and prepare .env
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          FCM_WORKER_WAKE_URL: ${{ secrets.FCM_WORKER_WAKE_URL }}
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+          ADMOB_NATIVE_AD_UNIT_ID: ${{ secrets.ADMOB_NATIVE_AD_UNIT_ID }}
+          ADMOB_INTERSTITIAL_AD_UNIT_ID: ${{ secrets.ADMOB_INTERSTITIAL_AD_UNIT_ID }}
+        run: |
+          if [ -z "$STORE_PASSWORD" ]; then
+            echo "::error::GitHub Settings -> Secrets and variables -> Actions bolumune STORE_PASSWORD eklemelisiniz."
+            exit 1
+          fi
+
+          if [ -z "$YOUTUBE_API_KEY" ]; then
+            echo "::warning::YOUTUBE_API_KEY secret'i bos. Canli surum icin Secrets kismina eklemeniz onerilir."
+          fi
+          if [ -z "$ADMOB_APP_ID" ] || [ -z "$ADMOB_NATIVE_AD_UNIT_ID" ] || [ -z "$ADMOB_INTERSTITIAL_AD_UNIT_ID" ]; then
+            echo "::warning::AdMob secret'lerinden biri bos; Google Test ID'leri ile derlenecek."
+          fi
+
+          : > .env
+          if [ -n "$YOUTUBE_API_KEY" ]; then printf 'YOUTUBE_API_KEY=%s\n' "$YOUTUBE_API_KEY" >> .env; fi
+          if [ -n "$FCM_WORKER_WAKE_URL" ]; then printf 'FCM_WORKER_WAKE_URL=%s\n' "$FCM_WORKER_WAKE_URL" >> .env; fi
+          if [ -n "$ADMOB_APP_ID" ]; then printf 'ADMOB_APP_ID=%s\n' "$ADMOB_APP_ID" >> .env; fi
+          if [ -n "$ADMOB_NATIVE_AD_UNIT_ID" ]; then printf 'ADMOB_NATIVE_AD_UNIT_ID=%s\n' "$ADMOB_NATIVE_AD_UNIT_ID" >> .env; fi
+          if [ -n "$ADMOB_INTERSTITIAL_AD_UNIT_ID" ]; then printf 'ADMOB_INTERSTITIAL_AD_UNIT_ID=%s\n' "$ADMOB_INTERSTITIAL_AD_UNIT_ID" >> .env; fi
+          echo ".env dosyasi hazirlandi."
+
+      - name: Prepare release upload keystore
+        id: keystore
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GENERATE_ONCE: ${{ inputs.generate_keystore_once }}
+        run: |
+          EFFECTIVE_KEY_PASSWORD="${KEY_PASSWORD:-$STORE_PASSWORD}"
+          if [ -n "$UPLOAD_KEYSTORE_BASE64" ]; then
+            printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            echo "Mevcut UPLOAD_KEYSTORE_BASE64 secret'i kullaniliyor."
+          elif [ "$GENERATE_ONCE" = "true" ]; then
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias upload \
+              -storepass "$STORE_PASSWORD" \
+              -keypass "$EFFECTIVE_KEY_PASSWORD" \
+              -dname "CN=Vizyon Music, OU=Mobile, O=Vizyon, L=Istanbul, ST=Istanbul, C=TR"
+
+            mkdir -p keystore-backup
+            cp my-upload-key.jks keystore-backup/my-upload-key.jks
+            base64 -w 0 my-upload-key.jks > keystore-backup/UPLOAD_KEYSTORE_BASE64.txt
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+
+            {
+              echo "### Yeni Upload Keystore Olusturuldu"
+              echo "Bu run bittiginde **UPLOAD-KEYSTORE-YEDEGI-INDIR-VE-SAKLA** artifact'ini indirip guvende saklayin ve \`UPLOAD_KEYSTORE_BASE64.txt\` icerigini GitHub Secrets'a \`UPLOAD_KEYSTORE_BASE64\` adiyla ekleyin."
+              echo '```text'
+              keytool -list -v -keystore my-upload-key.jks -alias upload -storepass "$STORE_PASSWORD" | grep -E "SHA1:|SHA256:" || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::UPLOAD_KEYSTORE_BASE64 secret'i tanimli degil. Ilk kez olusturacaksaniz Run workflow butonuna basarken 'generate_keystore_once' kutusunu isaretleyin."
+            exit 1
+          fi
+
+      - name: Build signed release AAB
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          export KEY_PASSWORD="${KEY_PASSWORD:-$STORE_PASSWORD}"
+          chmod +x gradlew
+          ./gradlew :app:bundleRelease --no-daemon
+
+      - name: Upload Play Console AAB & R8 mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: vizyon-music-release-aab
+          path: |
+            app/build/outputs/bundle/release/app-release.aab
+            app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload one-time keystore backup (save & add to GitHub Secrets)
+        if: steps.keystore.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: UPLOAD-KEYSTORE-YEDEGI-INDIR-VE-SAKLA
+          path: keystore-backup/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Cleanup temporary credentials
+        if: always()
+        run: |
+          rm -f .env my-upload-key.jks
+          rm -rf keystore-backup

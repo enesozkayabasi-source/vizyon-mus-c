@@ -97,7 +97,7 @@ import com.example.ui.components.StudioAvatar
 import com.example.ui.components.StudioCircleIconButton
 import com.example.ui.components.StudioGlassButton
 import com.example.ui.components.StudioRetryStatusCard
-import com.example.ads.VizyonNativeFeedAdCard
+import com.example.ads.VizyonNativeFeedAdSlot
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.viewmodel.NotificationDeepLinkTarget
 import com.google.android.gms.ads.nativead.NativeAd
@@ -157,7 +157,8 @@ fun SocialFeedScreen(
   onBlockUser: (userId: String, displayName: String, handle: String, photoUrl: String) -> Unit = { _, _, _, _ -> },
   onReportUser: (targetUserId: String, targetType: String, targetId: String, displayName: String) -> Unit = { _, _, _, _ -> },
   onRetrySocialSync: () -> Unit = {},
-  nativeAds: List<NativeAd> = emptyList()
+  nativeAds: List<NativeAd> = emptyList(),
+  isNativeAdsLoading: Boolean = false
 ) {
   var selectedTab by remember { mutableStateOf(SocialFeedTab.ALL) }
   var userSearchQuery by remember { mutableStateOf("") }
@@ -691,14 +692,18 @@ fun SocialFeedScreen(
                   )
                 }
               }
-              if ((index + 1) % 5 == 0 && nativeAds.isNotEmpty()) {
-                val adSlot = ((index + 1) / 5 - 1) % nativeAds.size
-                val nativeAd = nativeAds[adSlot]
+              if ((index + 1) % 5 == 0 && (nativeAds.isNotEmpty() || isNativeAdsLoading)) {
+                val nativeAd =
+                  if (nativeAds.isNotEmpty()) nativeAds[((index + 1) / 5 - 1) % nativeAds.size]
+                  else null
                 item(
                   key = "${selectedTab.name}_native_ad_$index",
                   contentType = "native_ad"
                 ) {
-                  VizyonNativeFeedAdCard(nativeAd = nativeAd)
+                  VizyonNativeFeedAdSlot(
+                    nativeAd = nativeAd,
+                    isLoading = isNativeAdsLoading
+                  )
                 }
               }
             }

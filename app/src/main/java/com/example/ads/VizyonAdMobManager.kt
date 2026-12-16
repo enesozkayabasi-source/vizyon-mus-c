@@ -3,10 +3,12 @@ package com.example.ads
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.example.BuildConfig
+import com.google.ads.mediation.admob.AdMobAdapter
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdLoader
@@ -55,6 +57,7 @@ object VizyonAdUnitConfig {
 object VizyonAdMobManager {
   private const val TAG = "VizyonAdMobManager"
   private const val MAX_NATIVE_POOL_SIZE = 3
+  private const val RETRY_COOLDOWN_MS = 10_000L
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private val mobileAdsInitStarted = AtomicBoolean(false)
@@ -62,8 +65,13 @@ object VizyonAdMobManager {
   private val isInterstitialLoading = AtomicBoolean(false)
   private val isNativeLoading = AtomicBoolean(false)
 
+  @Volatile private var lastInterstitialFailureAtMs = 0L
+  @Volatile private var lastNativeFailureAtMs = 0L
+
   private val _canRequestAds = MutableStateFlow(false)
   val canRequestAds: StateFlow<Boolean> = _canRequestAds.asStateFlow()
+
+  private val _useNonPersonalizedAds = MutableStateFlow(false)
 
   private val _isPrivacyOptionsRequired = MutableStateFlow(false)
   val isPrivacyOptionsRequired: StateFlow<Boolean> = _isPrivacyOptionsRequired.asStateFlow()
@@ -74,10 +82,22 @@ object VizyonAdMobManager {
   private val _cachedNativeAds = MutableStateFlow<List<NativeAd>>(emptyList())
   val cachedNativeAds: StateFlow<List<NativeAd>> = _cachedNativeAds.asStateFlow()
 
+  private val _isNativeAdsLoading = MutableStateFlow(false)
+  val isNativeAdsLoading: StateFlow<Boolean> = _isNativeAdsLoading.asStateFlow()
+
   @Volatile
   private var activeInterstitial: InterstitialAd? = null
 
   fun isInterstitialAvailable(): Boolean = activeInterstitial != null
+
+  private fun buildAdRequest(): AdRequest {
+    val builder = AdRequest.Builder()
+    if (_useNonPersonalizedAds.value) {
+      val extras = Bundle().apply { putString("npa", "1") }
+      builder.addNetworkExtrasBundle(AdMobAdapter::class.java, extras)
+    }
+    return builder.build()
+  }
 
   fun gatherConsentAndInitialize(activity: Activity) {
     val appCtx = activity.applicationContext
@@ -89,6 +109,7 @@ object VizyonAdMobManager {
         consentInfo.privacyOptionsRequirementStatus ==
           ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
       if (consentInfo.canRequestAds()) {
+        _useNonPersonalizedAds.value = false
         _canRequestAds.value = true
         initializeMobileAds(appCtx)
       }
@@ -107,6 +128,12 @@ object VizyonAdMobManager {
               consentInfo.privacyOptionsRequirementStatus ==
                 ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
             if (consentInfo.canRequestAds()) {
+              _useNonPersonalizedAds.value = false
+              _canRequestAds.value = true
+              initializeMobileAds(appCtx)
+            } else if (BuildConfig.DEBUG && formError != null) {
+              // Debug/emulator fallback when no published UMP form is available yet
+              _useNonPersonalizedAds.value = true
               _canRequestAds.value = true
               initializeMobileAds(appCtx)
             }
@@ -116,6 +143,16 @@ object VizyonAdMobManager {
           isConsentGathering.set(false)
           Log.w(TAG, "UMP consent info update skipped: ${requestError.message}")
           if (consentInfo.canRequestAds()) {
+            _useNonPersonalizedAds.value = false
+            _canRequestAds.value = true
+            initializeMobileAds(appCtx)
+          } else if (
+            BuildConfig.DEBUG ||
+              consentInfo.consentStatus != ConsentInformation.ConsentStatus.REQUIRED
+          ) {
+            // Fall back to non-personalized ads (npa=1) if UMP check fails before consent is
+            // configured (e.g. emulator, offline UMP, or newly created AdMob App ID).
+            _useNonPersonalizedAds.value = true
             _canRequestAds.value = true
             initializeMobileAds(appCtx)
           }
@@ -124,12 +161,23 @@ object VizyonAdMobManager {
     }.onFailure { err ->
       isConsentGathering.set(false)
       Log.w(TAG, "UMP unavailable in current environment: ${err.message}")
+      if (BuildConfig.DEBUG) {
+        _useNonPersonalizedAds.value = true
+        _canRequestAds.value = true
+        initializeMobileAds(appCtx)
+      }
     }
   }
 
   fun showPrivacyOptionsForm(activity: Activity, onCompleted: (String?) -> Unit = {}) {
     runCatching {
       UserMessagingPlatform.showPrivacyOptionsForm(activity) { formError ->
+        val consentInfo = UserMessagingPlatform.getConsentInformation(activity)
+        if (consentInfo.canRequestAds()) {
+          _useNonPersonalizedAds.value = false
+          _canRequestAds.value = true
+          initializeMobileAds(activity.applicationContext)
+        }
         onCompleted(formError?.message)
       }
     }.onFailure { err ->
@@ -158,6 +206,8 @@ object VizyonAdMobManager {
 
   fun preloadInterstitial(context: Context) {
     if (!_canRequestAds.value || activeInterstitial != null) return
+    val now = System.currentTimeMillis()
+    if (now - lastInterstitialFailureAtMs < RETRY_COOLDOWN_MS) return
     if (!isInterstitialLoading.compareAndSet(false, true)) return
 
     val appCtx = context.applicationContext
@@ -167,25 +217,29 @@ object VizyonAdMobManager {
         InterstitialAd.load(
           appCtx,
           unitId,
-          AdRequest.Builder().build(),
+          buildAdRequest(),
           object : InterstitialAdLoadCallback() {
             override fun onAdLoaded(ad: InterstitialAd) {
               isInterstitialLoading.set(false)
+              lastInterstitialFailureAtMs = 0L
               activeInterstitial = ad
               _isInterstitialReady.value = true
             }
 
             override fun onAdFailedToLoad(loadError: LoadAdError) {
               isInterstitialLoading.set(false)
+              lastInterstitialFailureAtMs = System.currentTimeMillis()
               activeInterstitial = null
               _isInterstitialReady.value = false
-              Log.d(TAG, "Interstitial ad failed to load: ${loadError.message}")
+              Log.w(TAG, "Interstitial ad failed to load (${loadError.code}): ${loadError.message}")
             }
           }
         )
-      }.onFailure {
+      }.onFailure { err ->
         isInterstitialLoading.set(false)
+        lastInterstitialFailureAtMs = System.currentTimeMillis()
         _isInterstitialReady.value = false
+        Log.w(TAG, "Interstitial load error: ${err.message}")
       }
     }
   }
@@ -236,15 +290,23 @@ object VizyonAdMobManager {
   fun ensureNativePoolPreloaded(context: Context, desiredCount: Int = 2) {
     val targetCount = desiredCount.coerceIn(1, MAX_NATIVE_POOL_SIZE)
     if (!_canRequestAds.value || _cachedNativeAds.value.size >= targetCount) return
+    val now = System.currentTimeMillis()
+    if (now - lastNativeFailureAtMs < RETRY_COOLDOWN_MS) return
     if (!isNativeLoading.compareAndSet(false, true)) return
+    _isNativeAdsLoading.value = true
 
-    val appCtx = context.applicationContext
-    val needed = (targetCount - _cachedNativeAds.value.size).coerceIn(1, MAX_NATIVE_POOL_SIZE)
+    loadNextNativeAd(context.applicationContext, targetCount)
+  }
+
+  private fun loadNextNativeAd(appCtx: Context, targetCount: Int) {
+    if (!_canRequestAds.value || _cachedNativeAds.value.size >= targetCount) {
+      isNativeLoading.set(false)
+      _isNativeAdsLoading.value = false
+      return
+    }
     val unitId = VizyonAdUnitConfig.resolveNativeAdUnitId()
-
     mainHandler.post {
       runCatching {
-        var remainingCallbacks = needed
         val adOptions =
           NativeAdOptions.Builder()
             .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
@@ -252,31 +314,39 @@ object VizyonAdMobManager {
         val loader =
           AdLoader.Builder(appCtx, unitId)
             .forNativeAd { nativeAd ->
+              lastNativeFailureAtMs = 0L
               val current = _cachedNativeAds.value
               if (current.size < MAX_NATIVE_POOL_SIZE) {
                 _cachedNativeAds.value = current + nativeAd
               } else {
                 nativeAd.destroy()
               }
-              remainingCallbacks -= 1
-              if (remainingCallbacks <= 0) {
+              if (_cachedNativeAds.value.size < targetCount) {
+                loadNextNativeAd(appCtx, targetCount)
+              } else {
                 isNativeLoading.set(false)
+                _isNativeAdsLoading.value = false
               }
             }
             .withAdListener(
               object : AdListener() {
                 override fun onAdFailedToLoad(error: LoadAdError) {
+                  lastNativeFailureAtMs = System.currentTimeMillis()
                   isNativeLoading.set(false)
-                  Log.d(TAG, "Native feed ad failed to load: ${error.message}")
+                  _isNativeAdsLoading.value = false
+                  Log.w(TAG, "Native feed ad failed to load (${error.code}): ${error.message}")
                 }
               }
             )
             .withNativeAdOptions(adOptions)
             .build()
 
-        loader.loadAds(AdRequest.Builder().build(), needed)
-      }.onFailure {
+        loader.loadAd(buildAdRequest())
+      }.onFailure { err ->
+        lastNativeFailureAtMs = System.currentTimeMillis()
         isNativeLoading.set(false)
+        _isNativeAdsLoading.value = false
+        Log.w(TAG, "Native ad load error: ${err.message}")
       }
     }
   }
@@ -285,6 +355,8 @@ object VizyonAdMobManager {
     mainHandler.post {
       activeInterstitial = null
       _isInterstitialReady.value = false
+      isNativeLoading.set(false)
+      _isNativeAdsLoading.value = false
       val toDestroy = _cachedNativeAds.value
       _cachedNativeAds.value = emptyList()
       toDestroy.forEach { ad -> runCatching { ad.destroy() } }

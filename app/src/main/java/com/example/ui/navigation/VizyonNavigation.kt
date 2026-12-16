@@ -237,7 +237,9 @@ fun VizyonMainShell(
   val chatErrorBanner by viewModel.chatErrorBanner.collectAsStateWithLifecycle()
   val isBlockedByActivePeer by viewModel.isBlockedByActivePeerState.collectAsStateWithLifecycle()
   val pendingInterstitial by viewModel.pendingInterstitialRequest.collectAsStateWithLifecycle()
+  val canRequestAds by VizyonAdMobManager.canRequestAds.collectAsStateWithLifecycle()
   val feedNativeAds by VizyonAdMobManager.cachedNativeAds.collectAsStateWithLifecycle()
+  val isNativeAdsLoading by VizyonAdMobManager.isNativeAdsLoading.collectAsStateWithLifecycle()
   val isAdPrivacyOptionsRequired by VizyonAdMobManager.isPrivacyOptionsRequired.collectAsStateWithLifecycle()
 
   var showNowPlaying by remember { mutableStateOf(false) }
@@ -253,7 +255,16 @@ fun VizyonMainShell(
 
   LaunchedEffect(Unit) {
     VizyonNotificationHelper.ensureChannel(context)
-    VizyonAdMobManager.ensureNativePoolPreloaded(context, desiredCount = 2)
+  }
+
+  val isOnFeedTab = currentDest?.hasRoute<SocialFeedRoute>() == true
+  LaunchedEffect(canRequestAds, isOnFeedTab, feedNativeAds.size) {
+    if (canRequestAds) {
+      VizyonAdMobManager.preloadInterstitial(context)
+      if (isOnFeedTab || feedNativeAds.isEmpty()) {
+        VizyonAdMobManager.ensureNativePoolPreloaded(context, desiredCount = 2)
+      }
+    }
   }
 
   LaunchedEffect(pendingInterstitial, isVaultLocked) {
@@ -699,7 +710,8 @@ fun VizyonMainShell(
                   }
                 },
                 onRetrySocialSync = { viewModel.retrySocialSync() },
-                nativeAds = feedNativeAds
+                nativeAds = feedNativeAds,
+                isNativeAdsLoading = isNativeAdsLoading
               )
             }
             composable<LibraryRoute> {

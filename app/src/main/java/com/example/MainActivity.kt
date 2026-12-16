@@ -95,6 +95,9 @@ class MainActivity : ComponentActivity() {
       requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
     super.onResume()
+    if (!VizyonAdMobManager.canRequestAds.value) {
+      VizyonAdMobManager.gatherConsentAndInitialize(this)
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
