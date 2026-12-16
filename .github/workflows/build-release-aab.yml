@@ -55,16 +55,46 @@ jobs:
       - name: Validate secrets and prepare .env
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          VAR_STORE_PASSWORD: ${{ vars.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           FCM_WORKER_WAKE_URL: ${{ secrets.FCM_WORKER_WAKE_URL }}
           ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
           ADMOB_NATIVE_AD_UNIT_ID: ${{ secrets.ADMOB_NATIVE_AD_UNIT_ID }}
           ADMOB_INTERSTITIAL_AD_UNIT_ID: ${{ secrets.ADMOB_INTERSTITIAL_AD_UNIT_ID }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
+          status_of() { if [ -n "$1" ]; then echo "OK"; else echo "EKSIK"; fi; }
+          gs_status="EKSIK"
+          if [ -f app/google-services.json ] || [ -n "$GOOGLE_SERVICES_JSON" ]; then gs_status="OK"; fi
+          echo "Secret kontrol -> STORE_PASSWORD: $(status_of "$STORE_PASSWORD"), GOOGLE_SERVICES_JSON: $gs_status, YOUTUBE_API_KEY: $(status_of "$YOUTUBE_API_KEY"), ADMOB_APP_ID: $(status_of "$ADMOB_APP_ID"), ADMOB_NATIVE_AD_UNIT_ID: $(status_of "$ADMOB_NATIVE_AD_UNIT_ID"), ADMOB_INTERSTITIAL_AD_UNIT_ID: $(status_of "$ADMOB_INTERSTITIAL_AD_UNIT_ID")"
+
           if [ -z "$STORE_PASSWORD" ]; then
-            echo "::error::GitHub Settings -> Secrets and variables -> Actions bolumune STORE_PASSWORD eklemelisiniz."
+            if [ -n "$VAR_STORE_PASSWORD" ]; then
+              echo "::error::STORE_PASSWORD degerini 'Variables' sekmesine eklemissiniz. Silip 'Secrets -> Repository secrets' sekmesine ekleyin."
+            else
+              echo "::error::GitHub Settings -> Secrets and variables -> Actions -> Repository secrets bolumune tam olarak STORE_PASSWORD adiyla sifre ekleyin (Variables veya Environment secrets degil)."
+            fi
             exit 1
+          fi
+
+          if [ ! -f app/google-services.json ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              TRIMMED_GS="$(printf '%s' "$GOOGLE_SERVICES_JSON" | sed -e 's/^[[:space:]]*//')"
+              case "$TRIMMED_GS" in
+                \{*)
+                  printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+                  ;;
+                *)
+                  printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '\r\n ' | base64 --decode > app/google-services.json
+                  ;;
+              esac
+              echo "CREATED_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
+              echo "app/google-services.json secret'ten olusturuldu."
+            else
+              echo "::error::app/google-services.json dosyasi GitHub repoda eksik. GitHub Settings -> Secrets and variables -> Actions -> Repository secrets bolumune GOOGLE_SERVICES_JSON adiyla app/google-services.json dosyasinin icerigini ekleyin."
+              exit 1
+            fi
           fi
 
           if [ -z "$YOUTUBE_API_KEY" ]; then
@@ -156,4 +186,5 @@ jobs:
         if: always()
         run: |
           rm -f .env my-upload-key.jks
+          if [ "${CREATED_GOOGLE_SERVICES:-false}" = "true" ]; then rm -f app/google-services.json; fi
           rm -rf keystore-backup
