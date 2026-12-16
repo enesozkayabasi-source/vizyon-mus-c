@@ -677,6 +677,7 @@ function renderLegalHtml({ title, subtitle, bodyHtml }) {
     <nav>
       <a href="/privacy">Gizlilik Politikası / Privacy Policy</a>
       <a href="/account-deletion">Hesap Silme / Account Deletion</a>
+      <a href="/child-safety">Çocuk Güvenliği / Child Safety</a>
       <a href="/terms">Kullanım Koşulları / Terms</a>
       <a href="/health">Servis Durumu (/health)</a>
     </nav>
@@ -745,6 +746,34 @@ function buildTermsHtml(supportEmail) {
         <li>Kullanıcılar paylaştıkları yorum, hikaye ve mesajlardan sorumludur; spam, taciz veya uygunsuz içerikler uygulama içindeki Engelle ve Şikayet Et araçlarıyla yönetilir.</li>
         <li>Destek ve geri bildirim için: <a href="mailto:${escapeHtml(supportEmail)}">${escapeHtml(supportEmail)}</a>.</li>
       </ul>
+    `
+  });
+}
+
+function buildChildSafetyHtml(supportEmail) {
+  return renderLegalHtml({
+    title: "Çocuk Güvenliği Standartları / Child Safety Standards (CSAE Policy)",
+    subtitle: "Vizyon Music (com.vizyon.music • v2.9.3) • Son güncelleme: 16 Aralık 2026",
+    bodyHtml: `
+      <h2>1. CSAE ve CSAM Karşıtı Sıfır Tolerans Politikası / Zero-Tolerance Policy Against CSAE</h2>
+      <p>Vizyon Music; Çocukların Cinsel İstismarı ve Sömürüsünü (CSAE) ve Çocukların Cinsel İstismarına Yönelik Materyalleri (CSAM) kesinlikle yasaklar. Platformumuzda küçükleri hedef alan, istismar eden, tehlikeye atan veya herhangi bir şekilde zarar veren hiçbir içerik, mesaj, ses kaydı, profil fotoğrafı, hikaye veya davranışa izin verilmez.</p>
+      <p><em>Vizyon Music strictly prohibits Child Sexual Abuse and Exploitation (CSAE) and Child Sexual Abuse Material (CSAM). Any content, direct message, audio clip, story, profile photo, or behavior that exploits, grooms, or endangers minors is strictly forbidden and results in immediate permanent removal.</em></p>
+
+      <h2>2. Yaş Sınırı ve Topluluk Güvenliği / Age Requirement &amp; Safety Controls</h2>
+      <ul>
+        <li><strong>13+ Yaş Doğrulaması:</strong> Vizyon Music yalnızca 13 yaş ve üzeri kullanıcılara yöneliktir; kurulum aşamasında 13+ yaş onayı zorunludur.</li>
+        <li><strong>Uygulama İçi Şikayet Et ve Engelle (In-App Reporting &amp; Blocking):</strong> Kullanıcılar gönderileri, 24 saatlik müzik hikayelerini, sanatçı hayran mesajlarını, profilleri ve birebir sohbetleri uygulama içindeki <em>Şikayet Et</em> ve <em>Engelle</em> butonlarıyla anında bildirebilir ve engelleyebilir.</li>
+        <li><strong>Özel Mesaj ve İstek Kontrolü:</strong> Kullanıcılar mesaj isteklerini reddedebilir, sohbet gizliliğini kısıtlayabilir ve gönderdikleri mesajları herkes için silebilir.</li>
+      </ul>
+
+      <h2>3. Moderasyon, Yaptırım ve Yasal Bildirim / Moderation &amp; Legal Compliance</h2>
+      <ul>
+        <li>CSAE veya CSAM şüphesi taşıyan tüm bildirimler öncelikli olarak incelenir; ihlal eden içerikler ve hesaplar kalıcı olarak silinir/askıya alınır.</li>
+        <li>Vizyon Music, yürürlükteki tüm çocuk güvenliği yasalarına uyar ve tespit edilen CSAM/CSAE ihlallerini yetkili kolluk kuvvetlerine ve ilgili çocuk koruma kurumlarına (ör. NCMEC ve yerel makamlar) bildirir.</li>
+      </ul>
+
+      <h2>4. Çocuk Güvenliği İrtibat Noktası / Designated Child Safety Contact</h2>
+      <p>Çocuk güvenliği standartları, moderasyon veya acil CSAE bildirimleri için doğrudan iletişim e-postası: <a href="mailto:${escapeHtml(supportEmail)}">${escapeHtml(supportEmail)}</a>.</p>
     `
   });
 }
@@ -869,6 +898,10 @@ function startHttpServer(telemetry, options = {}) {
     }
     if (pathname === "/terms") {
       sendResponse(200, "text/html; charset=utf-8", buildTermsHtml(supportEmail));
+      return;
+    }
+    if (pathname === "/child-safety" || pathname === "/child-safety-standards") {
+      sendResponse(200, "text/html; charset=utf-8", buildChildSafetyHtml(supportEmail));
       return;
     }
     if (pathname === "/wake") {

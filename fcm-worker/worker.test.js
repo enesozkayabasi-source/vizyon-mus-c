@@ -342,6 +342,11 @@ test("HTTP server exposes /health, /wake sweep trigger, and Play Console legal p
     assert.match(delRes.body, /Hesap ve Veri Silme/);
     assert.match(delRes.body, /com\.vizyon\.music/);
 
+    const childSafetyRes = await httpGet(port, "/child-safety");
+    assert.equal(childSafetyRes.statusCode, 200);
+    assert.match(childSafetyRes.body, /CSAE/);
+    assert.match(childSafetyRes.body, /com\.vizyon\.music/);
+
     const headRes = await new Promise((resolve, reject) => {
       const req = http.request({ host: "127.0.0.1", port, path: "/wake", method: "HEAD" }, (res) => {
         let body = "";
