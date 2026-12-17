@@ -333,6 +333,27 @@ internal fun OnboardingStep1WelcomeAndRestore(
             )
           }
         }
+        googleAuthError?.let { err ->
+          Surface(
+            color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(14.dp),
+            modifier =
+              Modifier.fillMaxWidth()
+                .border(
+                  1.dp,
+                  MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+                  RoundedCornerShape(14.dp)
+                )
+          ) {
+            Text(
+              text = err,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+          }
+        }
         Surface(
           color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
           shape = RoundedCornerShape(16.dp),
@@ -364,10 +385,6 @@ internal fun OnboardingStep1WelcomeAndRestore(
           }
         }
       }
-    }
-
-    googleAuthError?.let { err ->
-      Text(text = err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
     }
   }
 }

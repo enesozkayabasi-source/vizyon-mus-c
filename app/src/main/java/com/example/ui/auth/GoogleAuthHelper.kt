@@ -26,6 +26,23 @@ import kotlinx.coroutines.withContext
 
 private const val AUTH_TAG = "Auth"
 
+private tailrec fun Context.findActivity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
+  }
+
+private fun isPlainUserCancellation(detail: String): Boolean {
+  if (detail.isBlank()) return true
+  val lower = detail.lowercase()
+  val hasErrorIndicator =
+    listOf("28444", "developer", "whitelisted", "cannot find", "no credential", "sha", "oauth", "10:", "16:", "network", "apiexception", "failed", "error")
+      .any { it in lower }
+  if (hasErrorIndicator) return false
+  return "cancel" in lower || "dismiss" in lower || "iptal" in lower
+}
+
 fun isRecentLoginFresh(user: FirebaseUser?, maxAgeMillis: Long = 5 * 60 * 1000L): Boolean {
   val lastSignIn = user?.metadata?.lastSignInTimestamp ?: return false
   if (lastSignIn <= 0L) return false
@@ -50,6 +67,7 @@ fun attemptAutoSignIn(
       onUnauthenticated()
       return
     }
+  val targetContext = context.findActivity() ?: context
   val googleIdOption =
     GetGoogleIdOption.Builder()
       .setFilterByAuthorizedAccounts(true)
@@ -59,7 +77,7 @@ fun attemptAutoSignIn(
   val request = GetCredentialRequest.Builder().addCredentialOption(googleIdOption).build()
   scope.launch {
     try {
-      val cred = credentialManager.getCredential(context, request).credential
+      val cred = credentialManager.getCredential(targetContext, request).credential
       if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
         val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
         Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -91,7 +109,7 @@ fun onGoogleSignInClicked(
       onAuthError("Google Giriş yapılandırması eksik: default_web_client_id bulunamadı")
       return
     }
-  val activity = context as? Activity
+  val activity = context.findActivity()
   if (activity == null) {
     onAuthError("Oturum açma ekranı başlatılamadı.")
     return
@@ -111,8 +129,13 @@ fun onGoogleSignInClicked(
     } catch (e: CancellationException) {
       throw e
     } catch (e: GetCredentialCancellationException) {
-      Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-      onAuthCancelled()
+      val detail = (e.errorMessage?.toString() ?: e.message).orEmpty().trim()
+      Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: $detail", e)
+      if (!isPlainUserCancellation(detail)) {
+        onAuthError("Google oturum açma reddedildi: $detail")
+      } else {
+        onAuthCancelled()
+      }
     } catch (t: Throwable) {
       Log.e(AUTH_TAG, "Google Sign-In failed", t)
       onAuthError(t.localizedMessage ?: "Giriş başarısız oldu.")
@@ -135,7 +158,7 @@ fun reauthenticateWithGoogle(
       onReauthError("Google kimlik yapılandırması bulunamadı.")
       return
     }
-  val activity = context as? Activity
+  val activity = context.findActivity()
   if (activity == null) {
     onReauthError("Doğrulama ekranı başlatılamadı.")
     return
@@ -169,8 +192,13 @@ fun reauthenticateWithGoogle(
     } catch (e: CancellationException) {
       throw e
     } catch (e: GetCredentialCancellationException) {
-      Log.w(AUTH_TAG, "Google re-auth cancelled: ${e.message}", e)
-      onReauthCancelled()
+      val detail = (e.errorMessage?.toString() ?: e.message).orEmpty().trim()
+      Log.w(AUTH_TAG, "Google re-auth cancelled: $detail", e)
+      if (!isPlainUserCancellation(detail)) {
+        onReauthError("Google doğrulama reddedildi: $detail")
+      } else {
+        onReauthCancelled()
+      }
     } catch (t: Throwable) {
       Log.e(AUTH_TAG, "Google re-auth failed", t)
       onReauthError(t.localizedMessage ?: "Kimlik doğrulama başarısız oldu.")
