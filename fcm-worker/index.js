@@ -1033,9 +1033,34 @@ function attachManagedListener({
 function startWorker() {
   loadDotEnvIfPresent();
   const telemetry = createWorkerTelemetry(FIREBASE_PROJECT_ID, FIRESTORE_DATABASE_ID);
-  const { credential, source } = resolveCredential();
-  telemetry.credentialSource = source;
 
+  let credInfo = null;
+  try {
+    credInfo = resolveCredential();
+    telemetry.credentialSource = credInfo.source;
+  } catch (err) {
+    telemetry.credentialSource = "missing";
+    telemetry.stats.lastError = err && err.message ? err.message : String(err);
+    console.warn(
+      "[FCM WORKER] Service Account henuz tanimli degil; yasal sayfalar (/privacy, /account-deletion, /child-safety, /app-ads.txt) aktif, push bildirimleri beklemede."
+    );
+  }
+
+  if (!credInfo) {
+    telemetry.listeners.sentQuery = "waiting_credentials";
+    telemetry.listeners.legacyReadQuery = "disabled";
+    telemetry.listeners.directMessagesQuery = "disabled";
+    const httpServer = startHttpServer(telemetry, {});
+    const shutdownOnlyHttp = (signal) => {
+      console.log(`\n[SHUTDOWN] ${signal} alindi, HTTP sunucusu kapatiliyor...`);
+      httpServer.close(() => process.exit(0));
+    };
+    process.on("SIGINT", () => shutdownOnlyHttp("SIGINT"));
+    process.on("SIGTERM", () => shutdownOnlyHttp("SIGTERM"));
+    return;
+  }
+
+  const { credential, source } = credInfo;
   const enableLegacyRead = process.env.ENABLE_LEGACY_READ_LISTENER === "true";
   const enableDirectMsg = process.env.ENABLE_DIRECT_MESSAGE_LISTENER === "true";
 

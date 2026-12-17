@@ -97,6 +97,27 @@ jobs:
             fi
           fi
 
+          python3 - <<'PY'
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          project_id = data.get("project_info", {}).get("project_id", "")
+          clients = data.get("client", [])
+          vizyon = next((c for c in clients if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == "com.vizyon.music"), None)
+          if not vizyon:
+              print("::error::google-services.json icinde 'com.vizyon.music' paketi bulunamadi! Firebase Console'dan guncel google-services.json indirip GitHub GOOGLE_SERVICES_JSON secret'ini yenileyin.")
+              sys.exit(1)
+          oauths = vizyon.get("oauth_client", [])
+          web_clients = [o.get("client_id", "") for o in oauths if o.get("client_type") == 3]
+          android_hashes = [o.get("android_info", {}).get("certificate_hash", "") for o in oauths if o.get("client_type") == 1]
+          print(f"google-services.json project_id={project_id}")
+          print(f"com.vizyon.music android_hashes={android_hashes}")
+          print(f"com.vizyon.music web_client_prefixes={[w[:24] for w in web_clients]}")
+          if not web_clients:
+              print("::error::google-services.json icinde Google Giris icin client_type=3 (default_web_client_id) yok! Firebase Authentication -> Google etkinlestirip guncel google-services.json dosyasini GitHub GOOGLE_SERVICES_JSON secret'ina ekleyin.")
+              sys.exit(1)
+          PY
+
           if [ -z "$YOUTUBE_API_KEY" ]; then
             echo "::warning::YOUTUBE_API_KEY secret'i bos. Canli surum icin Secrets kismina eklemeniz onerilir."
           fi
