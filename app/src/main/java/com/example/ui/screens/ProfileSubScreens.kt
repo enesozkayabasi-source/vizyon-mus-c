@@ -606,6 +606,7 @@ internal fun ProfileSettingsSubScreen(
   followingCount: Int,
   onBack: () -> Unit,
   onGoogleAuthClick: () -> Unit,
+  onGoogleWebAuthClick: (() -> Unit)? = null,
   onSignOutClick: () -> Unit,
   onSyncCloudBackupNow: () -> Unit,
   onThemeModeChange: (AppThemeMode) -> Unit,
@@ -721,6 +722,7 @@ internal fun ProfileSettingsSubScreen(
         isConnecting = isConnectingAuth,
         authError = authError,
         onSignInOrRegisterClick = onGoogleAuthClick,
+        onWebSignInClick = onGoogleWebAuthClick,
         onSyncBackupNow = onSyncCloudBackupNow,
         onSignOutClick = onSignOutClick
       )
@@ -871,6 +873,7 @@ private fun OnboardingMatchedCloudCard(
   isConnecting: Boolean,
   authError: String?,
   onSignInOrRegisterClick: () -> Unit,
+  onWebSignInClick: (() -> Unit)? = null,
   onSyncBackupNow: () -> Unit,
   onSignOutClick: () -> Unit
 ) {
@@ -1027,6 +1030,14 @@ private fun OnboardingMatchedCloudCard(
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.error
         )
+        if (onWebSignInClick != null && !isConnecting) {
+          StudioGlassButton(
+            text = "Tarayıcı ile Google Giriş",
+            icon = Icons.Rounded.Lock,
+            onClick = onWebSignInClick,
+            modifier = Modifier.fillMaxWidth().testTag("profile_web_google_auth_btn")
+          )
+        }
       }
     }
   }

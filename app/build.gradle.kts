@@ -17,8 +17,8 @@ android {
     applicationId = "com.vizyon.music"
     minSdk = 24
     targetSdk = 36
-    versionCode = 11
-    versionName = "2.9.6"
+    versionCode = 12
+    versionName = "2.9.7"
 
     val resolvedAdMobAppId =
       listOfNotNull(

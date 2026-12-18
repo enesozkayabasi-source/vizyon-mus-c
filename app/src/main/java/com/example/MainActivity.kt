@@ -77,6 +77,13 @@ class MainActivity : ComponentActivity() {
     if (FirebaseApp.getApps(applicationContext).isEmpty()) {
       FirebaseApp.initializeApp(applicationContext)
     }
+    runCatching {
+      Firebase.auth.pendingAuthResult?.addOnCompleteListener { task ->
+        if (!task.isSuccessful && task.exception != null) {
+          android.util.Log.w("Auth", "Pending web auth failed: ${task.exception?.message}")
+        }
+      }
+    }
     FcmWorkerWakeHelper.initContext(applicationContext)
     VizyonNotificationHelper.ensureChannel(applicationContext)
     enableEdgeToEdge()

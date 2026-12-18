@@ -74,6 +74,7 @@ import com.example.model.MusicCategory
 import com.example.model.StoryCardTheme
 import com.example.notifications.VizyonNotificationHelper
 import com.example.ui.auth.onGoogleSignInClicked
+import com.example.ui.auth.onGoogleWebSignInClicked
 import com.example.ui.components.AnimatedStageConcertBackdrop
 import com.example.ui.components.OnboardingStepMeta
 import com.example.ui.components.VinylEqualizerProgressHeader
@@ -271,6 +272,29 @@ fun OnboardingScreen(
     }
   }
 
+  val triggerGoogleWebAuth: () -> Unit = {
+    googleConnecting = true
+    googleAuthError = null
+    onGoogleWebSignInClicked(
+      context = context,
+      onAuthSuccess = {
+        googleConnecting = false
+        val fbPhoto = runCatching {
+          com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.photoUrl?.toString()
+        }.getOrNull().orEmpty()
+        if (!userPickedCustomPhoto && fbPhoto.isNotBlank()) {
+          previewAvatarPath = fbPhoto
+        }
+      },
+      onAuthError = { err ->
+        googleConnecting = false
+        googleAuthError = err
+      },
+      scope = scope,
+      onAuthCancelled = { googleConnecting = false }
+    )
+  }
+
   Surface(
     color = MaterialTheme.colorScheme.background,
     contentColor = MaterialTheme.colorScheme.onBackground,
@@ -358,7 +382,8 @@ fun OnboardingScreen(
                   isSignedInWithGoogle = isSignedInWithGoogle,
                   googleConnecting = googleConnecting,
                   googleAuthError = googleAuthError,
-                  onRestoreFromGoogleClick = triggerGoogleAuth
+                  onRestoreFromGoogleClick = triggerGoogleAuth,
+                  onWebRestoreClick = triggerGoogleWebAuth
                 )
               }
 
@@ -388,7 +413,8 @@ fun OnboardingScreen(
                     validationError = null
                   },
                   onBioChange = { bio = it },
-                  onGoogleAuthClick = triggerGoogleAuth
+                  onGoogleAuthClick = triggerGoogleAuth,
+                  onGoogleWebAuthClick = triggerGoogleWebAuth
                 )
               }
 
@@ -495,7 +521,8 @@ fun OnboardingScreen(
                     }
                   },
                   onBackgroundNotifServiceChange = { backgroundNotifServiceEnabled = it },
-                  onGoogleAuthClick = triggerGoogleAuth
+                  onGoogleAuthClick = triggerGoogleAuth,
+                  onGoogleWebAuthClick = triggerGoogleWebAuth
                 )
               }
 

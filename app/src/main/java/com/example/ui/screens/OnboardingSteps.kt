@@ -201,7 +201,8 @@ internal fun OnboardingStep1WelcomeAndRestore(
   isSignedInWithGoogle: Boolean,
   googleConnecting: Boolean,
   googleAuthError: String?,
-  onRestoreFromGoogleClick: () -> Unit
+  onRestoreFromGoogleClick: () -> Unit,
+  onWebRestoreClick: (() -> Unit)? = null
 ) {
   val primary = MaterialTheme.colorScheme.primary
   val secondary = MaterialTheme.colorScheme.secondary
@@ -353,6 +354,12 @@ internal fun OnboardingStep1WelcomeAndRestore(
               modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
             )
           }
+          if (onWebRestoreClick != null && !googleConnecting) {
+            BrowserGoogleFallbackButton(
+              onClick = onWebRestoreClick,
+              testTag = "onboarding_step1_web_google_btn"
+            )
+          }
         }
         Surface(
           color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -406,7 +413,8 @@ internal fun OnboardingStep2IdentityAndAvatar(
   onDisplayNameChange: (String) -> Unit,
   onHandleChange: (String) -> Unit,
   onBioChange: (String) -> Unit,
-  onGoogleAuthClick: () -> Unit = {}
+  onGoogleAuthClick: () -> Unit = {},
+  onGoogleWebAuthClick: (() -> Unit)? = null
 ) {
   val radius = selectedCorner.cardCornerDp.dp
   val primary = MaterialTheme.colorScheme.primary
@@ -558,6 +566,12 @@ internal fun OnboardingStep2IdentityAndAvatar(
         color = MaterialTheme.colorScheme.error,
         modifier = Modifier.padding(horizontal = 4.dp)
       )
+      if (onGoogleWebAuthClick != null && !googleConnecting) {
+        BrowserGoogleFallbackButton(
+          onClick = onGoogleWebAuthClick,
+          testTag = "onboarding_step2_web_google_btn"
+        )
+      }
     }
   }
 }
@@ -1190,7 +1204,8 @@ internal fun OnboardingStep7SafetyNotificationsAndCloud(
   onAgeVerifiedChange: (Boolean) -> Unit,
   onRequestNotifPermission: () -> Unit,
   onBackgroundNotifServiceChange: (Boolean) -> Unit,
-  onGoogleAuthClick: () -> Unit
+  onGoogleAuthClick: () -> Unit,
+  onGoogleWebAuthClick: (() -> Unit)? = null
 ) {
   val primary = MaterialTheme.colorScheme.primary
   val secondary = MaterialTheme.colorScheme.secondary
@@ -1309,6 +1324,12 @@ internal fun OnboardingStep7SafetyNotificationsAndCloud(
       }
       googleAuthError?.let { err ->
         Text(text = err, style = MaterialTheme.typography.labelSmall, color = errorColor)
+        if (onGoogleWebAuthClick != null && !googleConnecting) {
+          BrowserGoogleFallbackButton(
+            onClick = onGoogleWebAuthClick,
+            testTag = "onboarding_step7_web_google_btn"
+          )
+        }
       }
     }
   }
@@ -1363,6 +1384,43 @@ internal fun OnboardingStep8FinalSummary(
       backgroundNotifServiceEnabled = backgroundNotifServiceEnabled,
       isSignedInWithGoogle = isSignedInWithGoogle
     )
+  }
+}
+
+@Composable
+private fun BrowserGoogleFallbackButton(
+  onClick: () -> Unit,
+  testTag: String
+) {
+  val secondary = MaterialTheme.colorScheme.secondary
+  Surface(
+    color = secondary.copy(alpha = 0.14f),
+    shape = RoundedCornerShape(999.dp),
+    modifier =
+      Modifier.defaultMinSize(minHeight = 48.dp)
+        .clip(RoundedCornerShape(999.dp))
+        .border(1.dp, secondary.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+        .clickable(onClick = onClick)
+        .testTag(testTag)
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Public,
+        contentDescription = "Tarayıcı ile Google giriş",
+        tint = secondary,
+        modifier = Modifier.size(18.dp)
+      )
+      Text(
+        text = "Tarayıcı ile Google Giriş",
+        style = MaterialTheme.typography.labelLarge,
+        color = secondary,
+        fontWeight = FontWeight.Bold
+      )
+    }
   }
 }
 

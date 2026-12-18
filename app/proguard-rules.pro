@@ -47,6 +47,7 @@
     @com.google.firebase.firestore.Exclude *;
 }
 -keep class com.google.firebase.** { *; }
+-keep class com.google.firebase.auth.internal.** { *; }
 -dontwarn com.google.firebase.**
 -dontwarn com.google.android.gms.**
 
@@ -55,8 +56,12 @@
 -keep class com.google.android.libraries.identity.googleid.** { *; }
 -keep class com.google.android.gms.auth.** { *; }
 -keep class com.google.android.gms.identity.** { *; }
+-keep class com.google.android.gms.common.** { *; }
+-keep class com.google.android.gms.tasks.** { *; }
+-keep class androidx.browser.** { *; }
 -dontwarn androidx.credentials.**
 -dontwarn com.google.android.libraries.identity.googleid.**
+-dontwarn androidx.browser.**
 
 # Room Database
 -keep class * extends androidx.room.RoomDatabase

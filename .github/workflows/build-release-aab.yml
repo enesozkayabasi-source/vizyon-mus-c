@@ -110,9 +110,11 @@ jobs:
           oauths = vizyon.get("oauth_client", [])
           web_clients = [o.get("client_id", "") for o in oauths if o.get("client_type") == 3]
           android_hashes = [o.get("android_info", {}).get("certificate_hash", "") for o in oauths if o.get("client_type") == 1]
+          google_app_id = vizyon.get("client_info", {}).get("mobilesdk_app_id", "")
           print(f"google-services.json project_id={project_id}")
+          print(f"com.vizyon.music google_app_id={google_app_id}")
           print(f"com.vizyon.music android_hashes={android_hashes}")
-          print(f"com.vizyon.music web_client_prefixes={[w[:24] for w in web_clients]}")
+          print(f"com.vizyon.music web_clients={web_clients}")
           if not web_clients:
               print("::error::google-services.json icinde Google Giris icin client_type=3 (default_web_client_id) yok! Firebase Authentication -> Google etkinlestirip guncel google-services.json dosyasini GitHub GOOGLE_SERVICES_JSON secret'ina ekleyin.")
               sys.exit(1)

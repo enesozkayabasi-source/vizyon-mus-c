@@ -74,6 +74,7 @@ import com.example.model.UiState
 import com.example.model.UserProfile
 import com.example.ui.auth.clearCredentialStateSafely
 import com.example.ui.auth.onGoogleSignInClicked
+import com.example.ui.auth.onGoogleWebSignInClicked
 import com.example.ui.auth.reauthenticateWithGoogle
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.DeleteAccountSecurityWallDialog
@@ -265,6 +266,25 @@ fun AppearanceSettingsScreen(
               onGoogleSignInClicked(
                 context = context,
                 credentialManager = cm,
+                onAuthSuccess = {
+                  authConnecting = false
+                  authError = null
+                  onNotifyMessage("Google bulut kaydı tamamlandı ve profil eşitlendi!")
+                },
+                onAuthError = { msg ->
+                  authConnecting = false
+                  authError = msg
+                  onNotifyMessage(msg)
+                },
+                scope = scope,
+                onAuthCancelled = { authConnecting = false }
+              )
+            },
+            onGoogleWebAuthClick = {
+              authConnecting = true
+              authError = null
+              onGoogleWebSignInClicked(
+                context = context,
                 onAuthSuccess = {
                   authConnecting = false
                   authError = null
