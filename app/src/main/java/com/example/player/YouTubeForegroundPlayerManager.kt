@@ -283,6 +283,27 @@ class YouTubeForegroundPlayerManager {
   }
 
   /**
+   * Pauses playback temporarily while a full-screen overlay (e.g. Story viewer) is open
+   * without suspending the WebView thread, enabling instant resume when the overlay closes.
+   * Returns true only when playback was actively running prior to pausing.
+   */
+  fun pauseForOverlay(): Boolean {
+    val wasPlaying = _state.value.isPlaying
+    if (wasPlaying) {
+      evaluateJs("window.vizyonPause && window.vizyonPause();")
+      _state.update { it.copy(isPlaying = false) }
+    }
+    return wasPlaying
+  }
+
+  fun resumeFromOverlay() {
+    if (_state.value.currentTrack != null && !_state.value.isPlaying) {
+      evaluateJs("window.vizyonPlay && window.vizyonPlay();")
+      _state.update { it.copy(isPlaying = true) }
+    }
+  }
+
+  /**
    * Preserves live foreground playback inside the compact MiniPlayer video viewport
    * when minimizing NowPlayingModal; only explicit user pause or background transition stops video.
    */

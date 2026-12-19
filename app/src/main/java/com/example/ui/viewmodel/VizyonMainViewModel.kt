@@ -330,6 +330,8 @@ class VizyonMainViewModel(
   private val _snackbarMessage = MutableStateFlow<String?>(null)
   val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+  private var pausedForStoryOverlay: Boolean = false
+
   private val _lyricsState = MutableStateFlow<UiState<TrackLyrics?>>(UiState.Success(null))
   val lyricsState: StateFlow<UiState<TrackLyrics?>> = _lyricsState.asStateFlow()
 
@@ -1764,7 +1766,6 @@ class VizyonMainViewModel(
           AppLanguage.entries.firstOrNull { it.name == remote.preferredLanguage } ?: AppLanguage.TURKISH
         refreshCatalog(remote.favoriteGenres, targetLang, skipIfAlreadyLoaded = true)
         launchSafe { mergeLocalAndCloudLibraries(uid) }
-        notifyUser("Hoş geldin ${remote.displayName}! Bulut verilerin ve ayarların geri yüklendi.")
       } else {
         syncPushNotificationRegistration(refreshedConfig)
         launchSafe { mergeLocalAndCloudLibraries(uid) }
@@ -2358,6 +2359,7 @@ class VizyonMainViewModel(
     openFullscreen: Boolean = true,
     bypassAdGate: Boolean = false
   ) {
+    pausedForStoryOverlay = false
     if (!bypassAdGate) {
       trackChangesSinceLastAd += 1
       if (trackChangesSinceLastAd >= 5 && !isVaultLocked.value) {
@@ -2512,6 +2514,23 @@ class VizyonMainViewModel(
   fun pauseForBackground() {
     _isAppInForeground.value = false
     playerManager.pauseForBackground()
+  }
+
+  fun pauseForStoryOverlay() {
+    if (playerManager.pauseForOverlay()) {
+      pausedForStoryOverlay = true
+    }
+  }
+
+  fun resumeAfterStoryOverlay() {
+    if (pausedForStoryOverlay) {
+      pausedForStoryOverlay = false
+      playerManager.resumeFromOverlay()
+    }
+  }
+
+  fun clearStoryOverlayPauseFlag() {
+    pausedForStoryOverlay = false
   }
 
   fun onHostResumed() {

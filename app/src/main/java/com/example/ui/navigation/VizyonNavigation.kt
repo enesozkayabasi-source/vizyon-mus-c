@@ -63,8 +63,6 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -119,6 +117,7 @@ import com.example.ui.components.ShareTrackDialog
 import com.example.ui.components.StoryStudioSheet
 import com.example.ui.components.StoryViewerOverlay
 import com.example.ui.components.VaultUnlockDialog
+import com.example.ui.components.VizyonStatusToastPill
 import com.example.ui.components.rememberSharedYouTubeWebView
 import com.example.ui.screens.AppearanceSettingsScreen
 import com.example.ui.screens.ArtistProfileScreen
@@ -317,21 +316,32 @@ fun VizyonMainShell(
     }
   }
 
-  val snackbarHostState = remember { SnackbarHostState() }
+  var activeStatusToast by remember { mutableStateOf<String?>(null) }
 
   LaunchedEffect(snackbarMessage) {
-    snackbarMessage?.let {
-      snackbarHostState.showSnackbar(it)
+    snackbarMessage?.takeIf { it.isNotBlank() }?.let {
+      activeStatusToast = it
       viewModel.clearSnackbar()
     }
   }
 
   LaunchedEffect(playbackState.playbackMessage) {
     val msg = playbackState.playbackMessage
-    if (msg != null && !showNowPlaying) {
-      snackbarHostState.showSnackbar(msg)
+    if (!msg.isNullOrBlank() && !showNowPlaying) {
+      activeStatusToast = msg
       viewModel.dismissPlaybackMessage()
     }
+  }
+
+  val isStoryOverlayVisible = activeStoryForViewer != null && !isVaultLocked
+  var wasStoryOverlayVisible by remember { mutableStateOf(false) }
+  LaunchedEffect(isStoryOverlayVisible) {
+    if (isStoryOverlayVisible && !wasStoryOverlayVisible) {
+      viewModel.pauseForStoryOverlay()
+    } else if (!isStoryOverlayVisible && wasStoryOverlayVisible) {
+      viewModel.resumeAfterStoryOverlay()
+    }
+    wasStoryOverlayVisible = isStoryOverlayVisible
   }
 
   val favoriteIds =
@@ -394,7 +404,6 @@ fun VizyonMainShell(
       containerColor = Color.Transparent,
       contentColor = MaterialTheme.colorScheme.onBackground,
       contentWindowInsets = if (activeChatPeer != null) WindowInsets.systemBars else WindowInsets.safeDrawing,
-      snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
       bottomBar = {
         Column {
           if (sharedWebView != null && playbackState.currentTrack != null && !showNowPlaying && activeChatPeer == null && artistDetailState == null) {
@@ -1368,6 +1377,7 @@ fun VizyonMainShell(
           isAuthor = isAuthor,
           onDismiss = { activeStoryForViewer = null },
           onPlayTrack = { tr ->
+            viewModel.clearStoryOverlayPauseFlag()
             activeStoryForViewer = null
             viewModel.playTrack(tr)
           },
@@ -1451,6 +1461,13 @@ fun VizyonMainShell(
       onSendInlineReply = { notif, replyText ->
         viewModel.sendQuickReplyFromPanel(notif, replyText)
       },
+      modifier = Modifier.align(Alignment.TopCenter)
+    )
+
+    VizyonStatusToastPill(
+      message = if (isVaultLocked) null else activeStatusToast,
+      onDismiss = { activeStatusToast = null },
+      hasTopSocialBubble = !isVaultLocked && activeInAppBubble != null,
       modifier = Modifier.align(Alignment.TopCenter)
     )
   }
